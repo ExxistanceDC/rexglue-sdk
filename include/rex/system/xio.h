@@ -12,6 +12,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include <rex/memory.h>
 #include <rex/system/xtypes.h>
 
@@ -44,13 +46,17 @@ struct XAM_OVERLAPPED {
   be<uint32_t> extended_error;      // 0x18
 };
 
+// The result word is what a title polls (XHasOverlappedIoCompleted reads it until it is no longer
+// ERROR_IO_PENDING) while another thread completes the request, so it is read and written
+// atomically: an acquire load, and a release store made after the length and extended error
+// (upstream c0070f84).
 inline uint32_t XOverlappedGetResult(void* ptr) {
   auto p = reinterpret_cast<uint32_t*>(ptr);
-  return memory::load_and_swap<uint32_t>(&p[0]);
+  return rex::byte_swap(std::atomic_ref<uint32_t>(p[0]).load(std::memory_order_acquire));
 }
 inline void XOverlappedSetResult(void* ptr, uint32_t value) {
   auto p = reinterpret_cast<uint32_t*>(ptr);
-  memory::store_and_swap<uint32_t>(&p[0], value);
+  std::atomic_ref<uint32_t>(p[0]).store(rex::byte_swap(value), std::memory_order_release);
 }
 inline uint32_t XOverlappedGetLength(void* ptr) {
   auto p = reinterpret_cast<uint32_t*>(ptr);

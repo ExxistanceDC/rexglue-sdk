@@ -105,16 +105,18 @@ u32 XMsgCompleteIORequest_entry(ppc_ptr_t<XAM_OVERLAPPED> overlapped_ptr, u32 re
 
 u32 XamGetOverlappedResult_entry(ppc_ptr_t<XAM_OVERLAPPED> overlapped_ptr, mapped_u32 length_ptr,
                                  u32 unknown) {
-  uint32_t result;
-  if (overlapped_ptr->result != X_ERROR_IO_PENDING) {
-    result = overlapped_ptr->result;
+  // The result is read once, atomically, before the length (upstream c0070f84): the request may
+  // complete on another thread between two plain reads.
+  uint32_t result = XOverlappedGetResult(overlapped_ptr.host_address());
+  if (result != X_ERROR_IO_PENDING) {
+    // Complete.
   } else if (!overlapped_ptr->event) {
     result = X_ERROR_IO_INCOMPLETE;
   } else {
     auto ev = REX_KERNEL_OBJECTS()->LookupObject<XEvent>(overlapped_ptr->event);
     result = ev->Wait(3, 1, 0, nullptr);
     if (XSUCCEEDED(result)) {
-      result = overlapped_ptr->result;
+      result = XOverlappedGetResult(overlapped_ptr.host_address());
     } else {
       result = xboxkrnl::xeRtlNtStatusToDosError(result);
     }
