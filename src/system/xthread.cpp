@@ -730,7 +730,6 @@ void XThread::DeliverAPCs() {
     PERF_counter_inc(kApcQueueDepth);
     XAPC* apc = user_apc_queue.HeadObject(mem);
     uint32_t apc_ptr = mem->HostToGuestVirtual(apc);
-    bool needs_freeing = apc->kernel_routine != XAPC::kDummyKernelRoutine;
 
     util::XeRemoveEntryList(&apc->list_entry, mem);
     apc->enqueued = 0;
@@ -753,8 +752,11 @@ void XThread::DeliverAPCs() {
         REXSYS_ERROR("DeliverAPCs: kernel_routine {:08X} not found", uint32_t(apc->kernel_routine));
       }
     } else {
+      // Only an APC the host queued (EnqueueApc, the dummy kernel routine) is the host's to free.
+      // A guest APC (KeInitializeApc / KeInsertQueueApc) lives in the title's memory: its kernel
+      // routine owns it and commonly frees or reuses it, so it is never freed here (upstream
+      // 4c26323f; RundownAPCs already frees only the dummy-routine ones).
       mem->SystemHeapFree(apc_ptr);
-      needs_freeing = false;
     }
 
     uint32_t normal_routine = memory::load_and_swap<uint32_t>(scratch_ptr + 0);
@@ -774,10 +776,6 @@ void XThread::DeliverAPCs() {
 
     REXSYS_DEBUG("Completed delivery of APC to {:08X} ({:08X}, {:08X}, {:08X})", normal_routine,
                  normal_context, arg1, arg2);
-
-    if (needs_freeing) {
-      mem->SystemHeapFree(apc_ptr);
-    }
 
     old_irql = kernel::xboxkrnl::xeKeKfAcquireSpinLock(ctx, &kthread->apc_lock);
   }
