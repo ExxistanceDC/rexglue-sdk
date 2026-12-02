@@ -168,6 +168,23 @@ void ImGuiDrawer::Initialize() {
   // Windows.
   io.IniFilename = nullptr;
 
+  SetupFonts();
+
+  auto& style = ImGui::GetStyle();
+  ApplyDefaultStyle(style);
+  if (style_setup_) {
+    style_setup_(style, style_);
+  }
+
+  frame_time_tick_frequency_ = double(rex::chrono::Clock::QueryHostTickFrequency());
+  last_frame_time_ticks_ = rex::chrono::Clock::QueryHostTickCount();
+
+  touch_pointer_id_ = TouchEvent::kPointerIDNone;
+  reset_mouse_position_after_next_frame_ = false;
+}
+
+void ImGuiDrawer::SetupFonts() {
+  auto& io = ImGui::GetIO();
   // Setup the font glyphs.
   ImFontConfig font_config;
   font_config.OversampleH = font_config.OversampleV = 1;
@@ -200,18 +217,6 @@ void ImGuiDrawer::Initialize() {
   if (font_setup_) {
     font_setup_(io.Fonts);
   }
-
-  auto& style = ImGui::GetStyle();
-  ApplyDefaultStyle(style);
-  if (style_setup_) {
-    style_setup_(style, style_);
-  }
-
-  frame_time_tick_frequency_ = double(rex::chrono::Clock::QueryHostTickFrequency());
-  last_frame_time_ticks_ = rex::chrono::Clock::QueryHostTickCount();
-
-  touch_pointer_id_ = TouchEvent::kPointerIDNone;
-  reset_mouse_position_after_next_frame_ = false;
 }
 
 std::optional<ImGuiKey> ImGuiDrawer::VirtualKeyToImGuiKey(VirtualKey vkey) {
@@ -397,6 +402,15 @@ void ImGuiDrawer::Draw(UIDrawContext& ui_draw_context) {
   ImGui::SetCurrentContext(internal_state_);
 
   ImGuiIO& io = ImGui::GetIO();
+
+  if (font_rebuild_requested_) {
+    // Between frames the atlas is unlocked; the font texture is made anew from the rebuilt atlas.
+    font_rebuild_requested_ = false;
+    io.Fonts->Clear();
+    SetupFonts();
+    font_texture_.reset();
+    SetupFontTexture();
+  }
 
   uint64_t current_frame_time_ticks = rex::chrono::Clock::QueryHostTickCount();
   io.DeltaTime =

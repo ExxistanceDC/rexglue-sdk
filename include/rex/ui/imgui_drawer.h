@@ -55,6 +55,11 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
   // The window the dialogs are drawn in (for its app context: UI thread calls).
   Window* window() const { return window_; }
 
+  // Rebuilds the font atlas before the next frame: the font setup callback runs again, so fonts
+  // can be rasterized at a size that follows the window. Call from a dialog's OnDraw (or the
+  // thread drawing the dialogs).
+  void RequestFontRebuild() { font_rebuild_requested_ = true; }
+
   // SetPresenter may be called from the destructor.
   void SetPresenter(Presenter* new_presenter);
   void SetImmediateDrawer(ImmediateDrawer* new_immediate_drawer);
@@ -80,6 +85,8 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
  private:
   void Initialize();
 
+  // The atlas's fonts: the SDK's, then the app's (font_setup_).
+  void SetupFonts();
   void SetupFontTexture();
 
   void RenderDrawLists(ImDrawData* data, UIDrawContext& ui_draw_context);
@@ -138,6 +145,8 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
 
   // Last value handed to the window, so detaching can clear it without a frame.
   bool text_input_active_ = false;
+
+  bool font_rebuild_requested_ = false;
 };
 
 }  // namespace ui
