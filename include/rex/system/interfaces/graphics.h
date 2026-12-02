@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <filesystem>
 
+#include <rex/system/interfaces/gpu_observer.h>
 #include <rex/system/xtypes.h>
 
 // Forward declarations
@@ -77,6 +78,13 @@ class IGraphicsSystem {
     (void)cache_root;
     (void)title_id;
     (void)blocking;
+  }
+
+  // Registers an observer of the executed command stream (see gpu_observer.h). Returns false if
+  // the system cannot report it. The observer must outlive the graphics system.
+  virtual bool AddObserver(IGpuObserver* observer) {
+    (void)observer;
+    return false;
   }
 
   // One-shot convenience for callers that don't care about the split.

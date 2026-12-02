@@ -640,13 +640,42 @@ uint32_t CommandProcessor::ExecutePrimaryBuffer(uint32_t read_index, uint32_t wr
   return write_index;
 }
 
+template <typename Fn>
+void CommandProcessor::NotifyObservers(Fn&& fn) {
+  const uint32_t count = graphics_system_->observer_count();
+  for (uint32_t i = 0; i < count; ++i) {
+    if (system::IGpuObserver* observer = graphics_system_->observer(i)) {
+      fn(*observer);
+    }
+  }
+}
+
+void CommandProcessor::GetShaderUsage(Shader& shader, system::GpuShaderUsage* usage) {
+  // Backends analyze a shader when they first draw with it, on this thread; doing it a moment
+  // earlier changes nothing for them (AnalyzeUcode runs once).
+  if (!shader.is_ucode_analyzed()) {
+    shader.AnalyzeUcode(observer_ucode_disasm_buffer_);
+  }
+  const Shader::ConstantRegisterMap& map = shader.constant_register_map();
+  std::memcpy(usage->float_constants, map.float_bitmap, sizeof(usage->float_constants));
+  usage->float_dynamic_addressing = map.float_dynamic_addressing;
+  std::memcpy(usage->bool_constants, map.bool_bitmap, sizeof(usage->bool_constants));
+  usage->loop_constants = map.loop_bitmap;
+  std::memcpy(usage->vertex_fetch, map.vertex_fetch_bitmap, sizeof(usage->vertex_fetch));
+  usage->texture_fetch = 0;
+  for (const Shader::TextureBinding& binding : shader.texture_bindings()) {
+    usage->texture_fetch |= uint32_t(1) << (binding.fetch_constant & 31);
+  }
+}
+
 void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
   SCOPE_profile_cpu_f("gpu");
 
   // Execute commands!
   memory::RingBuffer reader(memory_->TranslatePhysical(ptr), count * sizeof(uint32_t));
   reader.set_write_offset(count * sizeof(uint32_t));
-  ++indirect_depth_;
+  const uint32_t depth = ++indirect_depth_;
+  NotifyObservers([&](system::IGpuObserver& o) { o.OnIndirectBufferBegin(ptr, count, depth); });
   do {
     if (!ExecutePacket(&reader)) {
       // Return up a level if we encounter a bad packet.
@@ -655,6 +684,7 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
       break;
     }
   } while (reader.read_count());
+  NotifyObservers([&](system::IGpuObserver& o) { o.OnIndirectBufferEnd(depth); });
   --indirect_depth_;
 }
 
@@ -1040,6 +1070,9 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
   uint32_t frontbuffer_height = reader->ReadAndSwap<uint32_t>();
   reader->AdvanceRead((count - 4) * sizeof(uint32_t));
 
+  NotifyObservers([&](system::IGpuObserver& o) {
+    o.OnSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
+  });
   IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
 
   if (const int32_t every = REXCVAR_GET(gpu_packet_stats); every > 0) {
@@ -1485,6 +1518,34 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
 
       bool major_mode_explicit =
           xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type);
+      if (graphics_system_->observer_count()) {
+        system::GpuDrawInfo info;
+        info.registers = register_file_->values;
+        info.register_count = RegisterFile::kRegisterCount;
+        info.primitive_type = uint32_t(vgt_draw_initiator.prim_type);
+        info.index_count = vgt_draw_initiator.num_indices;
+        info.source_select = uint32_t(vgt_draw_initiator.source_select);
+        info.major_mode_explicit = major_mode_explicit;
+        if (is_indexed) {
+          info.index_base = index_buffer_info.guest_base;
+          info.index_length_bytes = index_buffer_info.length;
+          info.index_format = uint32_t(index_buffer_info.format);
+          info.index_endianness = uint32_t(index_buffer_info.endianness);
+        }
+        if (Shader* vs = active_vertex_shader_) {
+          info.vertex_shader_ucode = vs->ucode_dwords();
+          info.vertex_shader_dwords = uint32_t(vs->ucode_dword_count());
+          info.vertex_shader_hash = vs->ucode_data_hash();
+          GetShaderUsage(*vs, &info.vertex_shader_usage);
+        }
+        if (Shader* ps = active_pixel_shader_) {
+          info.pixel_shader_ucode = ps->ucode_dwords();
+          info.pixel_shader_dwords = uint32_t(ps->ucode_dword_count());
+          info.pixel_shader_hash = ps->ucode_data_hash();
+          GetShaderUsage(*ps, &info.pixel_shader_usage);
+        }
+        NotifyObservers([&](system::IGpuObserver& o) { o.OnDraw(info); });
+      }
       draw_succeeded = IssueDraw(vgt_draw_initiator.prim_type, vgt_draw_initiator.num_indices,
                                  is_indexed ? &index_buffer_info : nullptr, major_mode_explicit);
       if (!draw_succeeded) {

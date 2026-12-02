@@ -26,6 +26,8 @@
 #include <rex/graphics/xenos.h>
 #include <rex/memory.h>
 #include <rex/memory/ring_buffer.h>
+#include <rex/string/buffer.h>
+#include <rex/system/interfaces/gpu_observer.h>
 #include <rex/system/xthread.h>
 #include <rex/thread.h>
 #include <rex/ui/presenter.h>
@@ -289,6 +291,13 @@ class CommandProcessor {
   std::unordered_map<uint32_t, uint64_t> nested_hashes_;
   uint32_t indirect_depth_ = 0;
   void ReportPacketStats();
+
+  // Calls fn(system::IGpuObserver&) for every observer registered on the graphics system.
+  template <typename Fn>
+  void NotifyObservers(Fn&& fn);
+  // Fills the constant/fetch usage of a shader for observers, analyzing it if needed.
+  void GetShaderUsage(Shader& shader, system::GpuShaderUsage* usage);
+  string::StringBuffer observer_ucode_disasm_buffer_;
 
   Shader* active_vertex_shader_ = nullptr;
   Shader* active_pixel_shader_ = nullptr;

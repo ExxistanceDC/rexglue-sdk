@@ -1,0 +1,87 @@
+/**
+ * @file        system/interfaces/gpu_observer.h
+ * @brief       Read-only view of the command stream a GPU plugin executes
+ *
+ * @license     BSD 3-Clause License
+ *              See LICENSE file in the project root for full license text.
+ */
+
+#pragma once
+
+#include <cstdint>
+
+namespace rex::system {
+
+// Which constants and fetch slots a shader reads, from the SDK's microcode analysis.
+struct GpuShaderUsage {
+  // Bit i: float constant i of the shader's bank (vertex shaders: register 0x4000 + 4i, pixel
+  // shaders: 0x4400 + 4i). All set when the shader indexes constants at run time.
+  uint64_t float_constants[4] = {};
+  bool float_dynamic_addressing = false;
+  uint32_t bool_constants[8] = {};  // bit i: bool constant i
+  uint32_t loop_constants = 0;      // bit i: loop constant i
+  uint32_t vertex_fetch[3] = {};    // bit i: vertex fetch constant i (2 dwords at 0x4800 + 2i)
+  uint32_t texture_fetch = 0;       // bit i: texture fetch constant i (6 dwords at 0x4800 + 6i)
+};
+
+// What the command processor is about to execute for one draw packet (DRAW_INDX / DRAW_INDX_2).
+// Resolves are draws too: RB_MODECONTROL.edram_mode selects copy. Pointers are valid only for the
+// duration of the call.
+struct GpuDrawInfo {
+  // The whole register file (host-endian), as the backend sees it for this draw.
+  const uint32_t* registers = nullptr;
+  uint32_t register_count = 0;
+
+  uint32_t primitive_type = 0;  // xenos::PrimitiveType
+  uint32_t index_count = 0;     // VGT_DRAW_INITIATOR.num_indices
+  uint32_t source_select = 0;   // xenos::SourceSelect: 0 DMA (indexed), 1 immediate, 2 auto
+  bool major_mode_explicit = false;
+
+  // Indexed draws only.
+  uint32_t index_base = 0;          // guest physical address
+  uint32_t index_length_bytes = 0;  // bytes of the index buffer the draw may read
+  uint32_t index_format = 0;        // xenos::IndexFormat: 0 = 16-bit, 1 = 32-bit
+  uint32_t index_endianness = 0;    // xenos::Endian
+
+  // Shaders bound for the draw (microcode as stored by the guest, big-endian dwords); null if
+  // none is bound.
+  const uint32_t* vertex_shader_ucode = nullptr;
+  uint32_t vertex_shader_dwords = 0;
+  uint64_t vertex_shader_hash = 0;  // hash of the microcode, as the backends key shaders
+  GpuShaderUsage vertex_shader_usage;
+  const uint32_t* pixel_shader_ucode = nullptr;
+  uint32_t pixel_shader_dwords = 0;
+  uint64_t pixel_shader_hash = 0;
+  GpuShaderUsage pixel_shader_usage;
+};
+
+// Receives, in command-stream order, what a GPU plugin's command processor executes: for tools and
+// for renderers that record a frame while another backend draws it (A/B comparison). Every call
+// comes from the command processor thread and must not block it for long. An observer must stay
+// alive until the graphics system is destroyed.
+class IGpuObserver {
+ public:
+  virtual ~IGpuObserver() = default;
+
+  // An indirect buffer starts / finishes executing. depth 1 = called from the primary ring buffer,
+  // 2 = called from a depth-1 buffer, and so on.
+  virtual void OnIndirectBufferBegin(uint32_t guest_physical_address, uint32_t dwords,
+                                     uint32_t depth) {
+    (void)guest_physical_address;
+    (void)dwords;
+    (void)depth;
+  }
+  virtual void OnIndirectBufferEnd(uint32_t depth) { (void)depth; }
+
+  // A draw packet that passed predication, before the backend executes it.
+  virtual void OnDraw(const GpuDrawInfo& draw) { (void)draw; }
+
+  // The guest presented a frame (VdSwap).
+  virtual void OnSwap(uint32_t frontbuffer_physical_address, uint32_t width, uint32_t height) {
+    (void)frontbuffer_physical_address;
+    (void)width;
+    (void)height;
+  }
+};
+
+}  // namespace rex::system

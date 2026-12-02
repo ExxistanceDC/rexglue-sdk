@@ -83,6 +83,14 @@ class GraphicsSystem : public system::IGraphicsSystem {
   void InitializeShaderStorage(const std::filesystem::path& cache_root, uint32_t title_id,
                                bool blocking) override;
 
+  bool AddObserver(system::IGpuObserver* observer) override;
+  // Registered observers, for the command processor thread. Lock-free: observers are only ever
+  // appended, and a slot is published before the count that makes it visible.
+  uint32_t observer_count() const { return observer_count_.load(std::memory_order_acquire); }
+  system::IGpuObserver* observer(uint32_t index) const {
+    return observers_[index].load(std::memory_order_relaxed);
+  }
+
   bool is_paused() const { return paused_; }
   void Pause();
   void Resume();
@@ -130,6 +138,11 @@ class GraphicsSystem : public system::IGraphicsSystem {
   std::unique_ptr<::rex::ui::Presenter> presenter_;
 
   std::atomic_flag host_gpu_loss_reported_;
+
+  static constexpr uint32_t kMaxObservers = 4;
+  std::mutex observers_mutex_;  // serializes AddObserver
+  std::atomic<system::IGpuObserver*> observers_[kMaxObservers] = {};
+  std::atomic<uint32_t> observer_count_{0};
 };
 
 }  // namespace rex::graphics

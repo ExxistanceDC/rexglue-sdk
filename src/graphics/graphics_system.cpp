@@ -339,6 +339,21 @@ void GraphicsSystem::InvalidateGpuMemory() {
   command_processor_->CallInThread([&]() { command_processor_->InvalidateGpuMemory(); });
 }
 
+bool GraphicsSystem::AddObserver(system::IGpuObserver* observer) {
+  if (!observer) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(observers_mutex_);
+  const uint32_t count = observer_count_.load(std::memory_order_relaxed);
+  if (count >= kMaxObservers) {
+    REXGPU_ERROR("GraphicsSystem::AddObserver: at most {} observers", kMaxObservers);
+    return false;
+  }
+  observers_[count].store(observer, std::memory_order_relaxed);
+  observer_count_.store(count + 1, std::memory_order_release);
+  return true;
+}
+
 void GraphicsSystem::InitializeShaderStorage(const std::filesystem::path& cache_root,
                                              uint32_t title_id, bool blocking) {
   if (!REXCVAR_GET(store_shaders)) {
