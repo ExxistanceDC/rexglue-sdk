@@ -19,6 +19,7 @@ add_executable(unit_tests
     ui/sdl_quit_watch_test.cpp
     ppc/import_function_test.cpp
     ppc/stack_test.cpp
+    ppc/vector_tables_test.cpp
     system/guest_path_test.cpp
     system/achievement_manager_test.cpp
     system/function_dispatcher_test.cpp
