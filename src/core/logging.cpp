@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <charconv>
 #include <filesystem>
@@ -67,6 +68,18 @@ namespace rex {
 
 namespace {
 
+std::atomic<LogTextFilter> g_text_filter{nullptr};
+
+// The line through the filter (SetLogTextFilter), in place.
+void FilterLine(spdlog::memory_buf_t& line) {
+  const LogTextFilter filter = g_text_filter.load(std::memory_order_acquire);
+  if (!filter) return;
+  std::string out;
+  if (!filter(std::string_view(line.data(), line.size()), out)) return;
+  line.clear();
+  line.append(out.data(), out.data() + out.size());
+}
+
 // The log file. Opened by the first line written to it, so a session that logs nothing
 // (log_level = off) creates no file; capped at max_bytes (0 = none) by rotating over max_files
 // files (name.log, name.1.log, ...); Clear() deletes them, and the next line starts a new file.
@@ -104,6 +117,7 @@ class LogFileSink final : public spdlog::sinks::base_sink<std::mutex> {
     if (!Open()) return;
     spdlog::memory_buf_t formatted;
     formatter_->format(msg, formatted);
+    FilterLine(formatted);
     if (max_bytes_ > 0 && size_ > 0 && size_ + formatted.size() > max_bytes_) Rotate();
     if (!open_) return;
     file_.write(formatted);
@@ -144,6 +158,7 @@ class LogFileSink final : public spdlog::sinks::base_sink<std::mutex> {
     spdlog::details::log_msg msg(spdlog::source_loc{}, "core", spdlog::level::info, header_);
     spdlog::memory_buf_t formatted;
     formatter_->format(msg, formatted);
+    FilterLine(formatted);
     file_.write(formatted);
     size_ += formatted.size();
   }
@@ -475,6 +490,10 @@ void ClearLogFile() {
   }
   if (file)
     file->Clear();
+}
+
+void SetLogTextFilter(LogTextFilter filter) {
+  g_text_filter.store(filter, std::memory_order_release);
 }
 
 LogCategoryId RegisterLogCategory(const char* name) {

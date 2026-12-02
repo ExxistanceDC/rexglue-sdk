@@ -15,6 +15,8 @@
 
 #include <filesystem>
 #include <span>
+#include <string>
+#include <string_view>
 
 #include <rex/cvar.h>
 
@@ -92,6 +94,21 @@ std::vector<std::filesystem::path> LogFilePaths();
  * on: the next line written starts a new file (with LogConfig::file_header).
  */
 void ClearLogFile();
+
+/**
+ * A rewrite of the log file's lines (each formatted line, the header line
+ * included): given a line, returns true with the text to write instead in
+ * `out`, or false to write it as it is. Called under the file's lock, from
+ * whichever thread logs. For example, to keep folder names out of a log
+ * that people share.
+ */
+using LogTextFilter = bool (*)(std::string_view line, std::string& out);
+
+/**
+ * Sets the log file's filter (nullptr: none, the default). Applies to the
+ * lines written from then on.
+ */
+void SetLogTextFilter(LogTextFilter filter);
 
 /**
  * Register a new log category at runtime.
