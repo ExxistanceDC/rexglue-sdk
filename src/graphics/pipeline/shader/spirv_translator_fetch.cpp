@@ -747,10 +747,9 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
 
     // Fetch constant word usage:
     // - 2: Size (needed only once).
-    // - 3: Exponent adjustment (needed only once).
+    // - 3: Result exponent adjustment (exp_adjust, bits 13:18).
     // - 4: Conditionally for 3D kTextureFetch: stacked texture filtering modes.
-    //      Unconditionally LOD kTextureFetch: LOD and gradient exponent bias,
-    //      result exponent bias.
+    //      Unconditionally LOD kTextureFetch: LOD and gradient exponent bias.
     // - 5: Dimensionality (3D or 2D stacked - needed only once).
 
     // Load the texture size and whether it's 3D or stacked if needed.
@@ -2029,11 +2028,24 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
           }
         }
 
-        // Apply the exponent bias from the bits 13:18 of the fetch constant
-        // word 4.
+        // Apply the exponent bias (exp_adjust) from the bits 13:18 of the
+        // fetch constant word 3, as the DXBC translator does. The bits 13:18
+        // of the word 4 are a part of the LOD bias (12:21), not the exponent.
+        id_vector_temp_.clear();
+        id_vector_temp_.push_back(const_int_0_);
+        id_vector_temp_.push_back(
+            builder_->makeIntConstant(int((fetch_constant_word_0_index + 3) >> 2)));
+        id_vector_temp_.push_back(
+            builder_->makeIntConstant(int((fetch_constant_word_0_index + 3) & 3)));
+        spv::Id fetch_constant_word_3_signed = builder_->createUnaryOp(
+            spv::OpBitcast, type_int_,
+            builder_->createLoad(builder_->createAccessChain(spv::StorageClassUniform,
+                                                             uniform_fetch_constants_,
+                                                             id_vector_temp_),
+                                 spv::NoPrecision));
         spv::Id result_exponent_bias = builder_->createBinBuiltinCall(
             type_float_, ext_inst_glsl_std_450_, GLSLstd450Ldexp, const_float_1_,
-            builder_->createTriOp(spv::OpBitFieldSExtract, type_int_, fetch_constant_word_4_signed,
+            builder_->createTriOp(spv::OpBitFieldSExtract, type_int_, fetch_constant_word_3_signed,
                                   builder_->makeUintConstant(13), builder_->makeUintConstant(6)));
         {
           uint32_t result_remaining_components = used_result_nonzero_components;
