@@ -16,6 +16,7 @@
 
 #include <fmt/format.h>
 #include <rex/assert.h>
+#include <rex/filesystem.h>
 #include <rex/image_info.h>
 #include <rex/logging.h>
 #include <rex/math.h>
@@ -43,7 +44,45 @@
 #include <rex/system/xthread.h>
 #include <rex/system/xtimer.h>
 
+#if !REX_PLATFORM_WIN32
+#include <dlfcn.h>
+#endif
+
 namespace rex::system {
+
+namespace {
+
+// A recompiled module's shared library, by the bare name the code generator registers (<project>_<module>).
+// LoadLibrary adds .dll and searches the application's folder; dlopen does neither, so on Linux and macOS the
+// library is looked for beside the executable as <name><suffix> and lib<name><suffix> (CMake's default name), then
+// by the dynamic loader's own search.
+bool LoadModuleLibrary(rex::platform::DynamicLibrary& library, const std::string& name) {
+  constexpr auto kMode = rex::platform::SymbolResolution::kImmediate;
+#if REX_PLATFORM_WIN32
+  return library.Load(std::filesystem::path(name), kMode);
+#else
+#if REX_PLATFORM_MAC
+  const std::string suffix = ".dylib";
+#else
+  const std::string suffix = ".so";
+#endif
+  const std::filesystem::path folder = rex::filesystem::GetExecutableFolder();
+  for (const std::string& file : {name + suffix, "lib" + name + suffix}) {
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(folder / file, ec) && library.Load(folder / file, kMode)) return true;
+  }
+  if (library.Load(std::filesystem::path("lib" + name + suffix), kMode) ||
+      library.Load(std::filesystem::path(name), kMode)) {
+    return true;
+  }
+  const char* why = dlerror();
+  REXSYS_ERROR("Shared library '{}' not found beside {} or by the loader: {}", name, folder.string(),
+               why ? why : "-");
+  return false;
+#endif
+}
+
+}  // namespace
 
 constexpr uint32_t kDeferredOverlappedDelayMillis = 100;
 
@@ -773,8 +812,7 @@ object_ref<UserModule> KernelState::LoadUserModule(const std::string_view raw_na
     }
 
     rex::platform::DynamicLibrary library_local;
-    if (!library_local.Load(std::filesystem::path(recomp->shared_lib_name),
-                            rex::platform::SymbolResolution::kImmediate)) {
+    if (!LoadModuleLibrary(library_local, recomp->shared_lib_name)) {
       REXSYS_ERROR("Failed to load shared library for module '{}'", recomp->pe_name);
     } else {
       auto register_func = reinterpret_cast<runtime::FunctionDispatcher::RegisterFn>(
