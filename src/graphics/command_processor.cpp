@@ -652,6 +652,20 @@ void CommandProcessor::NotifyObservers(Fn&& fn) {
   }
 }
 
+bool CommandProcessor::GetObserverSwapSource(system::GpuSwapSource& source) {
+  if (!graphics_system_) return false;
+  const uint32_t count = graphics_system_->observer_count();
+  for (uint32_t i = 0; i < count; ++i) {
+    system::IGpuObserver* observer = graphics_system_->observer(i);
+    source = {};
+    if (observer && observer->GetSwapSource(source) && source.resource && source.width &&
+        source.height) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void CommandProcessor::GetShaderUsage(Shader& shader, system::GpuShaderUsage* usage) {
   // Backends analyze a shader when they first draw with it, on this thread; doing it a moment
   // earlier changes nothing for them (AnalyzeUcode runs once).

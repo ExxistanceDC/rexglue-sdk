@@ -295,6 +295,8 @@ class CommandProcessor {
   // Calls fn(system::IGpuObserver&) for every observer registered on the graphics system.
   template <typename Fn>
   void NotifyObservers(Fn&& fn);
+  // The frame an observer supplies to present instead of the backend's (the first that does).
+  bool GetObserverSwapSource(system::GpuSwapSource& source);
   // Fills the constant/fetch usage of a shader for observers, analyzing it if needed.
   void GetShaderUsage(Shader& shader, system::GpuShaderUsage* usage);
   string::StringBuffer observer_ucode_disasm_buffer_;

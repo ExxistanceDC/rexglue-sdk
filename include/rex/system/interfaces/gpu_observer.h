@@ -89,6 +89,20 @@ struct GpuSwapInfo {
   GpuMemoryRange frontbuffer_texture;
 };
 
+// A frame an observer rendered itself, for the backend to present instead of its own frontbuffer.
+// The observer renders on the backend's device and queue (IGraphicsSystem::provider()), and has
+// submitted the work producing the texture before returning it.
+struct GpuSwapSource {
+  // D3D12: an ID3D12Resource* 2D texture (mip 0 is read) in a state compute shaders can read
+  // (NON_PIXEL_SHADER_RESOURCE included).
+  void* resource = nullptr;
+  uint32_t srv_format = 0;   // DXGI_FORMAT of the view
+  uint32_t srv_mapping = 0;  // D3D12 Shader4ComponentMapping of the view
+  uint32_t width = 0, height = 0;
+  // xenos::TextureFormat of the guest frontbuffer: which gamma ramp the backend applies.
+  uint32_t guest_format = 0;
+};
+
 // Receives, in command-stream order, what a GPU plugin's command processor executes: for tools and
 // for renderers that record a frame while another backend draws it (A/B comparison). Every call
 // comes from the command processor thread and must not block it for long. An observer must stay
@@ -112,6 +126,14 @@ class IGpuObserver {
 
   // The guest presented a frame (VdSwap).
   virtual void OnSwap(const GpuSwapInfo& swap) { (void)swap; }
+
+  // Asked by backends that support it right after OnSwap, when presenting: an observer that fills
+  // `source` and returns true supplies the frame shown (the first one does). The backend still
+  // applies the guest's gamma ramp and its presentation settings.
+  virtual bool GetSwapSource(GpuSwapSource& source) {
+    (void)source;
+    return false;
+  }
 };
 
 }  // namespace rex::system

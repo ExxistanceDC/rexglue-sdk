@@ -1916,9 +1916,24 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
   D3D12_SHADER_RESOURCE_VIEW_DESC swap_texture_srv_desc;
   xenos::TextureFormat frontbuffer_format;
   uint32_t frontbuffer_width_unscaled = 0, frontbuffer_height_unscaled = 0;
-  ID3D12Resource* swap_texture_resource =
-      texture_cache_->RequestSwapTexture(swap_texture_srv_desc, frontbuffer_format,
-                                         &frontbuffer_width_unscaled, &frontbuffer_height_unscaled);
+  ID3D12Resource* swap_texture_resource = nullptr;
+  // An observer rendering the frame itself on this device (a native renderer) may supply it.
+  system::GpuSwapSource observer_source;
+  if (GetObserverSwapSource(observer_source)) {
+    swap_texture_resource = static_cast<ID3D12Resource*>(observer_source.resource);
+    swap_texture_srv_desc = {};
+    swap_texture_srv_desc.Format = DXGI_FORMAT(observer_source.srv_format);
+    swap_texture_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    swap_texture_srv_desc.Shader4ComponentMapping = observer_source.srv_mapping;
+    swap_texture_srv_desc.Texture2D.MipLevels = 1;
+    frontbuffer_format = xenos::TextureFormat(observer_source.guest_format);
+    frontbuffer_width_unscaled = observer_source.width;
+    frontbuffer_height_unscaled = observer_source.height;
+  } else {
+    swap_texture_resource = texture_cache_->RequestSwapTexture(
+        swap_texture_srv_desc, frontbuffer_format, &frontbuffer_width_unscaled,
+        &frontbuffer_height_unscaled);
+  }
   if (!swap_texture_resource) {
     // Dump texture fetch constant 0 for debugging
     const auto& regs = *register_file_;
