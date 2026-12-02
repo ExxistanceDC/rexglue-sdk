@@ -12,6 +12,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <rex/thread/fiber.h>
 
+#include <thread>
+
 using rex::thread::Fiber;
 
 // Globals - fiber entry functions cannot capture closures.
@@ -39,6 +41,29 @@ TEST_CASE("rex::thread::Fiber - basic context switch", "[fiber]") {
   // NOTE: Cleanup is not exception-safe. If a REQUIRE above fires, Catch2
   // throws and these Destroy() calls are skipped, leaking the host fiber
   // handles. Acceptable for a test-only scenario; fix if spurious failures occur.
+  f->Destroy();
+  s_main->Destroy();
+  s_main = nullptr;
+}
+
+// A thread's fiber destroyed from another thread, as the thread object's last owner does: the
+// destroying thread keeps its own current fiber and can still switch.
+TEST_CASE("rex::thread::Fiber - another thread's fiber destroyed", "[fiber]") {
+  Fiber* other = nullptr;
+  std::thread worker([&other] { other = Fiber::ConvertCurrentThread(); });
+  worker.join();
+  REQUIRE(other != nullptr);
+
+  s_count = 0;
+  s_main = Fiber::ConvertCurrentThread();
+  other->Destroy();
+
+  auto* f = Fiber::Create(256 * 1024, counting_fiber, nullptr);
+  Fiber::SwitchTo(f);
+  REQUIRE(s_count == 1);
+  Fiber::SwitchTo(f);
+  REQUIRE(s_count == 2);
+
   f->Destroy();
   s_main->Destroy();
   s_main = nullptr;

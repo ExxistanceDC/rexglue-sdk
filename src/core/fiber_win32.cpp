@@ -48,10 +48,14 @@ void Fiber::SwitchTo(Fiber* target) {
 }
 
 void Fiber::Destroy() {
-  // Thread fibers are destroyed from the owning thread itself.
+  // A thread's own fiber may be destroyed from another thread (the thread object's last owner): only
+  // the thread running on it is converted back and loses its current fiber - never the caller of
+  // another thread's.
   if (is_thread_fiber_) {
-    ::ConvertFiberToThread();
-    tls_current_ = nullptr;
+    if (tls_current_ == this) {
+      ::ConvertFiberToThread();
+      tls_current_ = nullptr;
+    }
   } else {
     assert(this != tls_current_ && "Destroy called on the currently running fiber");
     ::DeleteFiber(handle_);
