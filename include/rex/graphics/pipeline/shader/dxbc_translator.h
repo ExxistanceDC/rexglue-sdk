@@ -608,6 +608,12 @@ class DxbcShaderTranslator : public ShaderTranslator {
   // state of the translator.
   std::vector<uint8_t> CreateDepthOnlyPixelShader();
 
+  // Whether texture fetches sample the unsigned SRV unconditionally and branch only for the
+  // signed sample and the sign decoding, rather than sampling each SRV inside its own `if`
+  // (the same results; fewer branches between the samples). True unless
+  // FM4_DEBUG_FETCH_SIGN_BRANCHES=1 (a test aid); constant for the process.
+  static bool IsTextureFetchUnsignedFirst();
+
   // Common functions useful not only for the translator, but also for render
   // target reinterpretation.
 

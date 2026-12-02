@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <sstream>
 
@@ -557,8 +558,19 @@ uint32_t DxbcShaderTranslator::FindOrAddSamplerBinding(uint32_t fetch_constant,
   return uint32_t(sampler_bindings_.size() - 1);
 }
 
+bool DxbcShaderTranslator::IsTextureFetchUnsignedFirst() {
+  // FM4_DEBUG_FETCH_SIGN_BRANCHES=1 (test aid): the previous form, the unsigned sample inside an
+  // `if` of its own and every component's sign switch unguarded. Read once a process.
+  static const bool unsigned_first = [] {
+    const char* value = std::getenv("FM4_DEBUG_FETCH_SIGN_BRANCHES");
+    return !(value && std::atoi(value) != 0);
+  }();
+  return unsigned_first;
+}
+
 void DxbcShaderTranslator::ProcessTextureFetchInstruction(
     const ParsedTextureFetchInstruction& instr) {
+  const bool unsigned_first = IsTextureFetchUnsignedFirst();
   if (emit_source_map_) {
     instruction_disassembly_buffer_.Reset();
     instr.Disassemble(&instruction_disassembly_buffer_);
@@ -1843,7 +1855,13 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
           }
           // Always 3 coordinate components (1D and 2D are padded to 2D arrays,
           // 3D and cube have 3 coordinate dimensions).
-          a_.OpIf(false, is_all_signed_src);
+          // Unsigned-first fetches: the unsigned SRV is sampled unconditionally. Where every
+          // fetched component is signed, the signed sample below replaces each of them, so the
+          // result is the same as when the unsigned sample is skipped (the renderer binds a null
+          // view there then).
+          if (!unsigned_first) {
+            a_.OpIf(false, is_all_signed_src);
+          }
           {
             // Sample the unsigned texture.
             if (bindless_resources_used_) {
@@ -1874,7 +1892,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                            dxbc::Src::R(coord_and_sampler_temp), 3, srv_unsigned, sampler, lod_src);
             }
           }
-          a_.OpEndIf();
+          if (!unsigned_first) {
+            a_.OpEndIf();
+          }
           a_.OpIf(true, is_any_signed_src);
           {
             // Sample the signed texture.
@@ -1956,6 +1976,17 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
     // sampler filtering).
     if (instr.opcode == FetchOpcode::kTextureFetch) {
       assert_true(signs_temp != UINT32_MAX);
+      // Unsigned-first fetches: the per-component sign switch only where any sign of this fetch
+      // constant is not unsigned (0), one uniform branch; with every sign 0 each switch below
+      // does nothing.
+      if (unsigned_first) {
+        uint32_t signs_any_temp = PushSystemTemp();
+        a_.OpAnd(dxbc::Dest::R(signs_any_temp, 0b0001), signs_uint_src,
+                 dxbc::Src::LU(uint32_t(0xFF) << signs_shift));
+        a_.OpIf(true, dxbc::Src::R(signs_any_temp, dxbc::Src::kXXXX));
+        // Release signs_any_temp.
+        PopSystemTemp();
+      }
       for (uint32_t i = 0; i < 4; ++i) {
         if (!(used_result_nonzero_components & (1 << i))) {
           continue;
@@ -1975,6 +2006,10 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
         PopSystemTemp();
         a_.OpBreak();
         a_.OpEndSwitch();
+      }
+      if (unsigned_first) {
+        // Close the any-sign check.
+        a_.OpEndIf();
       }
 
       // Fixed-point components fetched as integers (num_format 1): the host SRV is normalized, so
