@@ -139,7 +139,8 @@ class GraphicsSystem : public system::IGraphicsSystem {
 
   std::atomic_flag host_gpu_loss_reported_;
 
-  static constexpr uint32_t kMaxObservers = 4;
+  // fm4 registers 5 at most (frame timing, native renderer, screenshot key, frame recorder, F10).
+  static constexpr uint32_t kMaxObservers = 8;
   std::mutex observers_mutex_;  // serializes AddObserver
   std::atomic<system::IGpuObserver*> observers_[kMaxObservers] = {};
   std::atomic<uint32_t> observer_count_{0};
