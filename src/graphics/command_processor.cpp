@@ -44,6 +44,11 @@
 #include <rex/stream.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/user_module.h>
+#include <rex/test_switches.h>
+
+#include <cstdio>
+
+#include "register_line_stats.h"
 
 REXCVAR_DEFINE_BOOL(vsync, true, "GPU", "Enable vertical sync");
 REXCVAR_DEFINE_INT32(gpu_wait_reg_mem_poll_us, 250, "GPU",
@@ -123,6 +128,117 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
 
 }  // namespace
 
+namespace register_line_stats {
+
+bool g_on = false;
+uint64_t g_written[kWords] = {};
+
+namespace {
+
+// One record a frame in the file: kMagic, the frame (swaps so far), its draws, the lines found
+// changed without a note (the whole-file checks), then per draw: lines written, lines whose values
+// changed, of those the ones in the shader-visible window (0x2000-0x4927: context and constants).
+constexpr uint32_t kMagic = 0x31534C52;  // 'RLS1'
+struct DrawRecord {
+  uint16_t written, changed, changed_window;
+};
+std::FILE* g_file = nullptr;
+std::vector<uint32_t> g_shadow;  // the register file as of the last draw
+bool g_primed = false;
+uint64_t g_draws = 0;
+uint64_t g_frames = 0;
+uint32_t g_frame_unnoted = 0;
+std::vector<DrawRecord> g_frame;
+constexpr uint32_t kWindowFirst = 0x2000, kWindowEnd = 0x4928;
+// VGT_DRAW_INITIATOR, VGT_DMA_BASE, VGT_DMA_SIZE (and the event initiator and immediate data
+// beside them): every draw's own, carried with the draw, so not counted as a change.
+constexpr uint32_t kPerDrawFirst = 0x21F9, kPerDrawLast = 0x21FD;
+
+// Whether line `line` differs from the copy (the per-draw registers left out); copies it.
+bool CompareLine(const uint32_t* registers, uint32_t line) {
+  const uint32_t first = line * kLineDwords;
+  const uint32_t end = std::min<uint32_t>(first + kLineDwords, uint32_t(RegisterFile::kRegisterCount));
+  bool changed = false;
+  for (uint32_t i = first; i < end; ++i) {
+    if (registers[i] != g_shadow[i]) {
+      if (i < kPerDrawFirst || i > kPerDrawLast) changed = true;
+      g_shadow[i] = registers[i];
+    }
+  }
+  return changed;
+}
+
+}  // namespace
+
+void Start() {
+  const char* value = rex::GetTestSwitch(rex::TestSwitch::kRegisterLines);
+  if (!value || !*value) return;
+  g_file = std::fopen(value, "wb");
+  if (!g_file) {
+    REXGPU_WARN("register line statistics: {} could not be opened", value);
+    return;
+  }
+  g_shadow.assign(RegisterFile::kRegisterCount, 0);
+  g_on = true;
+  REXGPU_INFO("register line statistics (test switch): per draw into {}", value);
+}
+
+void OnDraw(const uint32_t* registers) {
+  if (!g_on) return;
+  if (!g_primed) {
+    std::memcpy(g_shadow.data(), registers, RegisterFile::kRegisterCount * sizeof(uint32_t));
+    std::memset(g_written, 0, sizeof(g_written));
+    g_primed = true;
+    return;
+  }
+  uint64_t written[kWords];
+  for (uint32_t w = 0; w < kWords; ++w) {
+    written[w] = std::atomic_ref<uint64_t>(g_written[w]).exchange(0, std::memory_order_relaxed);
+  }
+  uint32_t written_lines = 0, changed = 0, changed_window = 0;
+  for (uint32_t w = 0; w < kWords; ++w) {
+    for (uint64_t bits = written[w]; bits; bits &= bits - 1) {
+      const uint32_t line = w * 64 + uint32_t(std::countr_zero(bits));
+      ++written_lines;
+      if (CompareLine(registers, line)) {
+        ++changed;
+        const uint32_t first = line * kLineDwords;
+        if (first + kLineDwords > kWindowFirst && first < kWindowEnd) ++changed_window;
+      }
+    }
+  }
+  // Every 64th draw: the lines not noted, compared too (writes a path did not note).
+  if ((++g_draws & 63) == 0) {
+    for (uint32_t line = 0; line < kLines; ++line) {
+      if (written[line >> 6] & (uint64_t(1) << (line & 63))) continue;
+      if (CompareLine(registers, line)) {
+        ++g_frame_unnoted;
+        static uint32_t logged = 0;
+        if (logged++ < 64) {
+          REXGPU_INFO("register line statistics: registers {:04X}-{:04X} changed without a note",
+                      line * kLineDwords, line * kLineDwords + kLineDwords - 1);
+        }
+      }
+    }
+  }
+  g_frame.push_back({uint16_t(std::min<uint32_t>(written_lines, 0xFFFF)),
+                     uint16_t(std::min<uint32_t>(changed, 0xFFFF)),
+                     uint16_t(std::min<uint32_t>(changed_window, 0xFFFF))});
+}
+
+void OnSwap() {
+  if (!g_on) return;
+  ++g_frames;
+  const uint32_t header[4] = {kMagic, uint32_t(g_frames), uint32_t(g_frame.size()), g_frame_unnoted};
+  std::fwrite(header, sizeof(header), 1, g_file);
+  if (!g_frame.empty()) std::fwrite(g_frame.data(), sizeof(DrawRecord), g_frame.size(), g_file);
+  if ((g_frames & 255) == 0) std::fflush(g_file);
+  g_frame.clear();
+  g_frame_unnoted = 0;
+}
+
+}  // namespace register_line_stats
+
 CommandProcessor::CommandProcessor(GraphicsSystem* graphics_system,
                                    system::KernelState* kernel_state)
     : memory_(graphics_system->memory()),
@@ -156,6 +272,8 @@ bool CommandProcessor::Initialize() {
       gamma_ramp_pwl_rgb_[i][j] = gamma_ramp_entry;
     }
   }
+
+  register_line_stats::Start();
 
   worker_running_ = true;
   worker_thread_ = system::object_ref<system::XHostThread>(
@@ -383,6 +501,7 @@ void CommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
 
   // Volatile for the WAIT_REG_MEM loop.
   const_cast<volatile uint32_t&>(regs.values[index]) = value;
+  register_line_stats::Note(index, 1);
   // Which registers the register table knows, gathered once: GetRegisterInfo is a switch over the
   // whole table with a guarded static per case, far too slow for every register write.
   static const std::vector<bool> known_registers = [] {
@@ -539,6 +658,7 @@ void CommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_t* bas
   if (num_registers && start_index >= 0x2000 &&
       start_index + num_registers <= XE_GPU_REG_SHADER_CONSTANT_000_X) {
     memory::copy_and_swap(register_file_->values + start_index, base, num_registers);
+    register_line_stats::Note(start_index, num_registers);
     return;
   }
   for (uint32_t i = 0; i < num_registers; ++i) {
@@ -559,6 +679,7 @@ void CommandProcessor::WriteRegisterRangeFromRing(memory::RingBuffer* ring, uint
   // and SET_CONSTANT register writes are such ranges.
   if (base >= 0x2000 && base + num_registers <= XE_GPU_REG_SHADER_CONSTANT_000_X) {
     ++register_writes_;
+    register_line_stats::Note(base, num_registers);
     if (range.first_length != 0) {
       memory::copy_and_swap(register_file_->values + base, reinterpret_cast<const uint32_t*>(range.first),
                             range.first_length / sizeof(uint32_t));
@@ -673,6 +794,7 @@ void CommandProcessor::MakeCoherent() {
   // Mark coherent.
   ++register_writes_;
   regs_volatile[XE_GPU_REG_COHER_STATUS_HOST] = 0;
+  register_line_stats::Note(XE_GPU_REG_COHER_STATUS_HOST, 1);
 }
 
 void CommandProcessor::PrepareForWait() {}
@@ -1268,6 +1390,7 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
     NotifyObservers([&](system::IGpuObserver& o) { o.OnSwap(swap); });
   }
   IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
+  register_line_stats::OnSwap();
 
   if (const int32_t every = REXCVAR_GET(gpu_packet_stats); every > 0) {
     if (++packet_stats_.frames >= uint64_t(every)) ReportPacketStats();
@@ -1811,6 +1934,7 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
       register_writes_at_draw_ = register_writes_;
       cpu_register_writes_at_draw_ = cpu_register_writes;
       CollectObserverMemoryRanges(info);
+      register_line_stats::OnDraw(register_file_->values);
       NotifyObservers([&](system::IGpuObserver& o) { o.OnDraw(info); });
       observer_rendered = ObserverRendersDraws();
     }
@@ -2101,6 +2225,9 @@ bool CommandProcessor::ExecutePacketType3_VIZ_QUERY(memory::RingBuffer* reader, 
     } else {
       register_file_->values[XE_GPU_REG_PA_SC_VIZ_QUERY_STATUS_1] |= uint32_t(1) << (id - 32);
     }
+    register_line_stats::Note(id < 32 ? XE_GPU_REG_PA_SC_VIZ_QUERY_STATUS_0
+                                      : XE_GPU_REG_PA_SC_VIZ_QUERY_STATUS_1,
+                              1);
   }
 
   return true;

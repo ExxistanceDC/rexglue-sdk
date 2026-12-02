@@ -34,6 +34,9 @@ enum class TestSwitch : uint32_t {
   // XmaContext: count stream starts, ends and error-4 stays and log the totals every 10 s; the
   // decoder's output is unchanged.
   kXmaStreamStats,
+  // CommandProcessor: per draw, the register file's 64-byte lines written and changed since the
+  // previous draw, into the file the switch names (graphics/register_line_stats.h); read-only.
+  kRegisterLines,
   kCount,
 };
 

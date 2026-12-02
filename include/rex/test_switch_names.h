@@ -29,6 +29,8 @@ inline const char* TestSwitchVariable(TestSwitch which) {
       return "FM4_VULKAN_WRAP_PS";
     case TestSwitch::kXmaStreamStats:
       return "FM4_DEBUG_XMA_STREAM_STATS";
+    case TestSwitch::kRegisterLines:
+      return "FM4_DEBUG_REGISTER_LINES";
     case TestSwitch::kCount:
       break;
   }

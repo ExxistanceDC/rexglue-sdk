@@ -46,6 +46,8 @@
 #include <rex/ui/vulkan/presenter.h>
 #include <rex/ui/vulkan/util.h>
 
+#include "../register_line_stats.h"
+
 // Legacy backend compatibility aliases for shared readback controls.
 REXCVAR_DEFINE_BOOL(vulkan_readback_resolve, false, "GPU/Vulkan",
                     "Read render-to-texture results on the CPU")
@@ -2171,6 +2173,7 @@ void VulkanCommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_
   if (!num_registers) {
     return;
   }
+  register_line_stats::Note(start_index, num_registers);
   uint32_t end_index = start_index + num_registers - 1;
 
   auto range_has_any_constant_usage = [](const uint64_t* usage_map, uint32_t first_constant,

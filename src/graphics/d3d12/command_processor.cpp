@@ -32,6 +32,8 @@
 #include <rex/ui/d3d12/d3d12_presenter.h>
 #include <rex/ui/d3d12/d3d12_util.h>
 
+#include "../register_line_stats.h"
+
 REXCVAR_DEFINE_BOOL(d3d12_bindless, true, "GPU/D3D12", "Use bindless resources where available")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
@@ -1812,6 +1814,7 @@ void D3D12CommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_t
   if (!num_registers) {
     return;
   }
+  register_line_stats::Note(start_index, num_registers);
   uint32_t end_index = start_index + num_registers - 1;
 
   auto range_has_any_constant_usage = [](const uint64_t* usage_map, uint32_t first_constant,
