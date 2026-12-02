@@ -2924,6 +2924,13 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
   bool is_scaled = texture_cache_->IsDrawResolutionScaled();
   uint64_t resolve_key = MakeReadbackResolveKey(written_address, written_length);
   ReadbackBuffer& rb = readback_buffers_[resolve_key];
+  // Delayed readback gives the CPU the previous copy to this destination: a frame or two old for
+  // a copy the guest makes every frame (or alternates between buffers), but for one made again
+  // after a gap it is an older scene's data (FM4: road missing at the start line after the track
+  // camera). Only copies repeated within the last few frames are delayed.
+  constexpr uint64_t kDelayedReadbackMaxAgeFrames = 8;
+  const bool repeated_every_frame =
+      rb.last_used_frame + kDelayedReadbackMaxAgeFrames >= frame_current_;
   rb.last_used_frame = frame_current_;
 
   uint32_t write_index = rb.current_index;
@@ -3091,7 +3098,8 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
 
   ReadbackResolveMode readback_mode = GetReadbackResolveMode(REXCVAR_GET(d3d12_readback_resolve));
   bool use_delayed_sync =
-      readback_mode == ReadbackResolveMode::kFast || readback_mode == ReadbackResolveMode::kSome;
+      (readback_mode == ReadbackResolveMode::kFast && repeated_every_frame) ||
+      readback_mode == ReadbackResolveMode::kSome;
   uint32_t read_index = write_index;
   if (use_delayed_sync) {
     read_index = 1 - write_index;

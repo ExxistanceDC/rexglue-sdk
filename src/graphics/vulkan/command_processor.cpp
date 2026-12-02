@@ -4480,6 +4480,8 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
   bool is_scaled = texture_cache_->IsDrawResolutionScaled();
   uint64_t resolve_key = MakeReadbackResolveKey(written_address, written_length);
   ReadbackBuffer& readback = readback_buffers_[resolve_key];
+  // Only copies repeated within the last few frames are delayed (see the D3D12 backend).
+  const bool repeated_every_frame = readback.last_used_frame + 8 >= frame_current_;
   readback.last_used_frame = frame_current_;
   uint32_t write_index = readback.current_index;
   uint32_t readback_size = AlignReadbackBufferSize(written_length);
@@ -4655,7 +4657,8 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
                           VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
 
   bool use_delayed_sync =
-      readback_mode == ReadbackResolveMode::kFast || readback_mode == ReadbackResolveMode::kSome;
+      (readback_mode == ReadbackResolveMode::kFast && repeated_every_frame) ||
+      readback_mode == ReadbackResolveMode::kSome;
   uint32_t read_index = write_index;
   if (use_delayed_sync) {
     read_index = 1 - write_index;
