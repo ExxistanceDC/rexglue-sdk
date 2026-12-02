@@ -298,6 +298,9 @@ class CommandProcessor {
   // Fills the constant/fetch usage of a shader for observers, analyzing it if needed.
   void GetShaderUsage(Shader& shader, system::GpuShaderUsage* usage);
   string::StringBuffer observer_ucode_disasm_buffer_;
+  // Fills info.memory_ranges (into observer_memory_ranges_) and info.is_resolve.
+  void CollectObserverMemoryRanges(system::GpuDrawInfo& info);
+  std::vector<system::GpuMemoryRange> observer_memory_ranges_;
 
   Shader* active_vertex_shader_ = nullptr;
   Shader* active_pixel_shader_ = nullptr;

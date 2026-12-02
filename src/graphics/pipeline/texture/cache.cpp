@@ -991,6 +991,26 @@ void TextureCache::BindingInfoFromFetchConstant(const xenos::xe_gpu_texture_fetc
   }
 }
 
+void TextureCache::GetGuestMemoryRanges(const xenos::xe_gpu_texture_fetch_t& fetch,
+                                        uint32_t* base_address_out, uint32_t* base_length_out,
+                                        uint32_t* mips_address_out, uint32_t* mips_length_out) {
+  *base_address_out = *base_length_out = *mips_address_out = *mips_length_out = 0;
+  TextureKey key;
+  BindingInfoFromFetchConstant(fetch, key, nullptr);
+  if (!key.is_valid) {
+    return;
+  }
+  const texture_util::TextureGuestLayout layout = key.GetGuestLayout();
+  if (key.base_page) {
+    *base_address_out = key.base_page << 12;
+    *base_length_out = layout.base.level_data_extent_bytes;
+  }
+  if (key.mip_page && layout.mips_total_extent_bytes) {
+    *mips_address_out = key.mip_page << 12;
+    *mips_length_out = layout.mips_total_extent_bytes;
+  }
+}
+
 void TextureCache::ResetTextureBindings(bool from_destructor) {
   uint32_t bindings_reset = 0;
   for (size_t i = 0; i < texture_bindings_.size(); ++i) {

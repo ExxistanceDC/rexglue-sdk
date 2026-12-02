@@ -24,7 +24,9 @@
 #include <rex/graphics/command_processor.h>
 #include <rex/graphics/flags.h>
 #include <rex/graphics/graphics_system.h>
+#include <rex/graphics/pipeline/texture/cache.h>
 #include <rex/graphics/pipeline/texture/info.h>
+#include <rex/graphics/util/draw.h>
 #include <rex/graphics/sampler_info.h>
 #include <rex/graphics/xenos.h>
 #include <rex/hash.h>
@@ -666,6 +668,52 @@ void CommandProcessor::GetShaderUsage(Shader& shader, system::GpuShaderUsage* us
   for (const Shader::TextureBinding& binding : shader.texture_bindings()) {
     usage->texture_fetch |= uint32_t(1) << (binding.fetch_constant & 31);
   }
+}
+
+void CommandProcessor::CollectObserverMemoryRanges(system::GpuDrawInfo& info) {
+  using Kind = system::GpuMemoryRange::Kind;
+  std::vector<system::GpuMemoryRange>& ranges = observer_memory_ranges_;
+  ranges.clear();
+  auto add = [&ranges](Kind kind, uint32_t slot, uint32_t address, uint32_t length) {
+    if (length) {
+      ranges.push_back({kind, uint8_t(slot), address & 0x1FFFFFFF, length});
+    }
+  };
+  const RegisterFile& regs = *register_file_;
+
+  if (info.source_select == uint32_t(xenos::SourceSelect::kDMA)) {
+    add(Kind::kIndexBuffer, 0, info.index_base, info.index_length_bytes);
+  }
+  // Vertex buffers the vertex shader fetches from.
+  const system::GpuShaderUsage& vs = info.vertex_shader_usage;
+  for (uint32_t i = 0; i < 96; ++i) {
+    if ((vs.vertex_fetch[i >> 5] >> (i & 31)) & 1) {
+      const xenos::xe_gpu_vertex_fetch_t fetch = regs.GetVertexFetch(i);
+      add(Kind::kVertexBuffer, i, fetch.address << 2, fetch.size << 2);
+    }
+  }
+  // Textures either shader samples, as the texture cache would load them.
+  const uint32_t textures = vs.texture_fetch | info.pixel_shader_usage.texture_fetch;
+  for (uint32_t i = 0; i < 32; ++i) {
+    if ((textures >> i) & 1) {
+      uint32_t base_address, base_length, mips_address, mips_length;
+      TextureCache::GetGuestMemoryRanges(regs.GetTextureFetch(i), &base_address, &base_length,
+                                         &mips_address, &mips_length);
+      add(Kind::kTextureBase, i, base_address, base_length);
+      add(Kind::kTextureMips, i, mips_address, mips_length);
+    }
+  }
+  // Where a resolve writes (at guest resolution; host scaling does not change guest memory).
+  info.is_resolve = regs.Get<reg::RB_MODECONTROL>().edram_mode == xenos::EdramMode::kCopy;
+  if (info.is_resolve) {
+    draw_util::ResolveInfo resolve;
+    if (draw_util::GetResolveInfo(regs, *memory_, 1, 1, false, false, resolve)) {
+      add(Kind::kResolveDestination, 0, resolve.copy_dest_extent_start,
+          resolve.copy_dest_extent_length);
+    }
+  }
+  info.memory_ranges = ranges.data();
+  info.memory_range_count = uint32_t(ranges.size());
 }
 
 void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
@@ -1544,6 +1592,7 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
           info.pixel_shader_hash = ps->ucode_data_hash();
           GetShaderUsage(*ps, &info.pixel_shader_usage);
         }
+        CollectObserverMemoryRanges(info);
         NotifyObservers([&](system::IGpuObserver& o) { o.OnDraw(info); });
       }
       draw_succeeded = IssueDraw(vgt_draw_initiator.prim_type, vgt_draw_initiator.num_indices,

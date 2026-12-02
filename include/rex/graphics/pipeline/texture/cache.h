@@ -539,6 +539,15 @@ class TextureCache {
   // there was an error.
   void ResetTextureBindings(bool from_destructor = false);
 
+ public:
+  // Guest memory a texture fetch constant makes the GPU read, as the texture cache would load
+  // it: the base level and the mips, as physical addresses and byte lengths (lengths are 0 when
+  // absent or when the fetch constant is invalid).
+  static void GetGuestMemoryRanges(const xenos::xe_gpu_texture_fetch_t& fetch,
+                                   uint32_t* base_address_out, uint32_t* base_length_out,
+                                   uint32_t* mips_address_out, uint32_t* mips_length_out);
+
+ protected:
   const TextureBinding* GetValidTextureBinding(uint32_t fetch_constant_index) const {
     const TextureBinding& binding = texture_bindings_[fetch_constant_index];
     return binding.key.is_valid ? &binding : nullptr;

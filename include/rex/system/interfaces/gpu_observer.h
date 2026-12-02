@@ -24,6 +24,21 @@ struct GpuShaderUsage {
   uint32_t texture_fetch = 0;       // bit i: texture fetch constant i (6 dwords at 0x4800 + 6i)
 };
 
+// A range of guest physical memory a draw reads - or, for a resolve, writes.
+struct GpuMemoryRange {
+  enum class Kind : uint8_t {
+    kIndexBuffer,
+    kVertexBuffer,        // slot: vertex fetch constant 0-95
+    kTextureBase,         // slot: texture fetch constant 0-31; the base level
+    kTextureMips,         // slot: texture fetch constant 0-31; levels 1 and smaller
+    kResolveDestination,  // written: where a resolve (EDRAM copy) stores its result
+  };
+  Kind kind = Kind::kIndexBuffer;
+  uint8_t slot = 0;
+  uint32_t address = 0;  // guest physical
+  uint32_t length = 0;   // bytes
+};
+
 // What the command processor is about to execute for one draw packet (DRAW_INDX / DRAW_INDX_2).
 // Resolves are draws too: RB_MODECONTROL.edram_mode selects copy. Pointers are valid only for the
 // duration of the call.
@@ -53,6 +68,13 @@ struct GpuDrawInfo {
   uint32_t pixel_shader_dwords = 0;
   uint64_t pixel_shader_hash = 0;
   GpuShaderUsage pixel_shader_usage;
+
+  // Guest memory the draw reads through the index buffer and the fetch constants its shaders
+  // use (vertex buffers, texture levels as the texture cache would load them), and for a resolve
+  // the range it writes. Ranges may overlap; empty ranges are left out.
+  const GpuMemoryRange* memory_ranges = nullptr;
+  uint32_t memory_range_count = 0;
+  bool is_resolve = false;  // RB_MODECONTROL selects an EDRAM copy
 };
 
 // Receives, in command-stream order, what a GPU plugin's command processor executes: for tools and
