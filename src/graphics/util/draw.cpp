@@ -85,10 +85,6 @@ reg::RB_DEPTHCONTROL GetNormalizedDepthControl(const RegisterFile& regs) {
   return depthcontrol;
 }
 
-// https://docs.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_standard_multisample_quality_levels
-const int8_t kD3D10StandardSamplePositions2x[2][2] = {{4, 4}, {-4, -4}};
-const int8_t kD3D10StandardSamplePositions4x[4][2] = {{-2, -6}, {6, -2}, {-6, 2}, {2, 6}};
-
 void GetPreferredFacePolygonOffset(const RegisterFile& regs, bool primitive_polygonal,
                                    float& scale_out, float& offset_out) {
   float scale = 0.0f, offset = 0.0f;

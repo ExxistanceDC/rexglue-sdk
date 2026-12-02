@@ -103,8 +103,11 @@ bool IsRasterizationPotentiallyDone(const RegisterFile& regs, bool primitive_pol
 
 // Direct3D 10.1+ standard sample positions, also used in Vulkan, for
 // calculations related to host MSAA, in 1/16th of a pixel.
-extern const int8_t kD3D10StandardSamplePositions2x[2][2];
-extern const int8_t kD3D10StandardSamplePositions4x[4][2];
+// https://docs.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_standard_multisample_quality_levels
+// Header constants: the GPU plugin reads them too, and data does not cross rexruntime.dll's
+// boundary without dllimport.
+inline constexpr int8_t kD3D10StandardSamplePositions2x[2][2] = {{4, 4}, {-4, -4}};
+inline constexpr int8_t kD3D10StandardSamplePositions4x[4][2] = {{-2, -6}, {6, -2}, {-6, 2}, {2, 6}};
 
 reg::RB_DEPTHCONTROL GetNormalizedDepthControl(const RegisterFile& regs);
 
