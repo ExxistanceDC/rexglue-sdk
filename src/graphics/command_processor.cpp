@@ -1118,9 +1118,21 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
   uint32_t frontbuffer_height = reader->ReadAndSwap<uint32_t>();
   reader->AdvanceRead((count - 4) * sizeof(uint32_t));
 
-  NotifyObservers([&](system::IGpuObserver& o) {
-    o.OnSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
-  });
+  if (graphics_system_->observer_count()) {
+    system::GpuSwapInfo swap;
+    swap.frontbuffer_address = frontbuffer_ptr;
+    swap.width = frontbuffer_width;
+    swap.height = frontbuffer_height;
+    swap.registers = register_file_->values;
+    swap.register_count = RegisterFile::kRegisterCount;
+    uint32_t mips_address, mips_length;
+    swap.frontbuffer_texture.kind = system::GpuMemoryRange::Kind::kTextureBase;
+    TextureCache::GetGuestMemoryRanges(register_file_->GetTextureFetch(0),
+                                       &swap.frontbuffer_texture.address,
+                                       &swap.frontbuffer_texture.length, &mips_address,
+                                       &mips_length);
+    NotifyObservers([&](system::IGpuObserver& o) { o.OnSwap(swap); });
+  }
   IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
 
   if (const int32_t every = REXCVAR_GET(gpu_packet_stats); every > 0) {

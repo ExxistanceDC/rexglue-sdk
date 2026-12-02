@@ -29,8 +29,9 @@
 namespace rex::system {
 
 // Bump on any change to GpuCreateInfo or to the IGraphicsSystem interface.
-// 2: IGraphicsSystem::AddObserver. 3: GpuDrawInfo memory ranges.
-inline constexpr uint32_t kGpuPluginAbiVersion = 3;
+// 2: IGraphicsSystem::AddObserver. 3: GpuDrawInfo memory ranges. 4: IGpuObserver::OnSwap takes
+// GpuSwapInfo.
+inline constexpr uint32_t kGpuPluginAbiVersion = 4;
 
 inline constexpr const char* kGpuCreateSymbol = "rex_gpu_create";
 inline constexpr const char* kGpuAbiVersionSymbol = "rex_gpu_abi_version";

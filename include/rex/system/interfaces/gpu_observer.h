@@ -77,6 +77,18 @@ struct GpuDrawInfo {
   bool is_resolve = false;  // RB_MODECONTROL selects an EDRAM copy
 };
 
+// A frame being presented (VdSwap). Pointers are valid only for the duration of the call.
+struct GpuSwapInfo {
+  uint32_t frontbuffer_address = 0;  // guest physical, from the swap packet
+  uint32_t width = 0, height = 0;
+  // The register file at the swap. Texture fetch constant 0 (registers 0x4800-0x4805) describes
+  // the frontbuffer texture the backends present.
+  const uint32_t* registers = nullptr;
+  uint32_t register_count = 0;
+  // Guest memory of that texture's base level, as the texture cache would load it.
+  GpuMemoryRange frontbuffer_texture;
+};
+
 // Receives, in command-stream order, what a GPU plugin's command processor executes: for tools and
 // for renderers that record a frame while another backend draws it (A/B comparison). Every call
 // comes from the command processor thread and must not block it for long. An observer must stay
@@ -99,11 +111,7 @@ class IGpuObserver {
   virtual void OnDraw(const GpuDrawInfo& draw) { (void)draw; }
 
   // The guest presented a frame (VdSwap).
-  virtual void OnSwap(uint32_t frontbuffer_physical_address, uint32_t width, uint32_t height) {
-    (void)frontbuffer_physical_address;
-    (void)width;
-    (void)height;
-  }
+  virtual void OnSwap(const GpuSwapInfo& swap) { (void)swap; }
 };
 
 }  // namespace rex::system
