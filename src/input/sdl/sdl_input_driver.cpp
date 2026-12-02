@@ -481,7 +481,19 @@ bool SDLInputDriver::SendDualSenseLocked(ControllerState& state, bool lights, bo
     request.right_trigger = state.triggers_held ? off : state.effects.right_trigger;
   }
   if (lights) {
-    request.light_bar = state.effects.light_bar.value_or(dualsense::PlayerColour(state.player));
+    // The light bar goes through SDL's own LED call, not our effects state: over Bluetooth a
+    // DualSense ignores colours until its lights are released after its connection animation
+    // (SDL's LED reset, k_EDS5EffectLEDReset), and SDL does that only for its own LED writes made
+    // once the pad sends its full reports (HIDAPI_DriverPS5_UpdateEffects / CheckPendingLEDReset).
+    // A pad first opened in its simple reports (the firmware then reads 0) got the switch from our
+    // first effects state, before those reports, so no reset was ever pending and the colours we
+    // wrote never showed - the player saw the pad's own blue. SDL keeps the colour and sends it
+    // after the reset itself; a call with the same colour within 5 s is held back by SDL.
+    const dualsense::Rgb colour =
+        state.effects.light_bar.value_or(dualsense::PlayerColour(state.player));
+    if (!SDL_SetGamepadLED(state.sdl, colour.red, colour.green, colour.blue)) {
+      REXLOG_WARN("SDL DualSense: light bar not taken ({}).", SDL_GetError());
+    }
     request.player_lights = dualsense::PlayerLights(state.player);
   }
   const dualsense::EffectsState bytes = dualsense::BuildEffectsState(request);
