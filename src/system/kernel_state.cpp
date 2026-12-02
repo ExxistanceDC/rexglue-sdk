@@ -865,6 +865,7 @@ void KernelState::UnloadUserModule(const object_ref<UserModule>& module, bool ca
   }
 
   bool found_module = false;
+  std::string released_library;
   {
     auto global_lock = global_critical_region_.Acquire();
 
@@ -883,6 +884,7 @@ void KernelState::UnloadUserModule(const object_ref<UserModule>& module, bool ca
         if (lib_it != module_libraries_.end()) {
           deferred_unload_libraries_.push_back(std::move(lib_it->second));
           module_libraries_.erase(lib_it);
+          released_library = key;
         }
       }
     }
@@ -902,7 +904,8 @@ void KernelState::UnloadUserModule(const object_ref<UserModule>& module, bool ca
   if (!found_module) {
     REXSYS_ERROR("UnloadUserModule: module '{}' not found in user_modules_", module->path());
   } else {
-    REXSYS_INFO("UnloadUserModule: unloaded '{}'", module->path());
+    REXSYS_INFO("UnloadUserModule: unloaded '{}' (recompiled library: {})", module->path(),
+                released_library.empty() ? std::string("none") : released_library);
   }
 }
 
@@ -941,9 +944,10 @@ std::optional<KernelState::RecompiledModuleInfo> KernelState::FindRecompiledModu
   // guest path: match the file name. Unloading such a module used to find no recompiled module,
   // leave its library registered, and make the next load of it fail as a duplicate (FM4
   // unloads XMediaFacade after a career race and loads it again when quitting: dirty disc error).
-  const auto file_name = rex::string::utf8_find_name_from_guest_path(normalized);
+  // Normalized paths use '/', not the guest separator.
+  const auto file_name = rex::string::utf8_find_name_from_path(normalized, U'/');
   for (const auto& info : recompiled_modules_) {
-    if (rex::string::utf8_equal_case(rex::string::utf8_find_name_from_guest_path(info.guest_path),
+    if (rex::string::utf8_equal_case(rex::string::utf8_find_name_from_path(info.guest_path, U'/'),
                                      file_name)) {
       return info;
     }
