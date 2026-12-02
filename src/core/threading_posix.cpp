@@ -31,6 +31,9 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
 #include <fcntl.h>
 #endif
 #include <sys/syscall.h>
+#if REX_PLATFORM_LINUX
+#include <linux/futex.h>
+#endif
 #include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -287,6 +290,24 @@ class PosixConditionBase {
   virtual ~PosixConditionBase() = default;
   virtual bool Signal() = 0;
 
+  // WaitMultiple's wake-up (FM4ever): every change that may satisfy a wait raises
+  // a generation; a WaitMultiple that found nothing signaled sleeps on it (a futex) instead of
+  // polling every millisecond - the polling kept the SDK's audio worker (WaitAny on its client
+  // semaphores) busy on a core of the Steam Deck. Waiters only: a raise without waiters is one
+  // atomic add.
+  static void MultiWaitNotify() {
+    multi_wait_generation_.fetch_add(1, std::memory_order_acq_rel);
+#if REX_PLATFORM_LINUX
+    if (multi_wait_waiters_.load(std::memory_order_acquire)) {
+      syscall(SYS_futex, reinterpret_cast<uint32_t*>(&multi_wait_generation_), FUTEX_WAKE_PRIVATE,
+              INT32_MAX, nullptr, nullptr, 0);
+    }
+#endif
+  }
+  void NotifyAll() {
+    cond_.notify_all();
+    MultiWaitNotify();
+  }
   WaitResult Wait(std::chrono::milliseconds timeout) {
     bool executed;
     auto predicate = [this] { return this->signaled(); };
@@ -335,7 +356,9 @@ class PosixConditionBase {
                         ? std::chrono::steady_clock::time_point::max()
                         : start_time + timeout;
 
+    uint32_t spins = 0;
     while (true) {
+      const uint32_t generation = multi_wait_generation_.load(std::memory_order_acquire);
       size_t first_signaled = std::numeric_limits<size_t>::max();
       bool condition_met = false;
       bool all_locked = true;
@@ -367,9 +390,16 @@ class PosixConditionBase {
 
       if (!all_locked) {
         locks.clear();
-        std::this_thread::yield();
+        // A handle's lock is held for a moment (a signal or another wait): yield a few times, then
+        // sleep briefly rather than spin.
+        if (++spins < 16) {
+          std::this_thread::yield();
+        } else {
+          std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
         continue;
       }
+      spins = 0;
 
       if (wait_all) {
         bool all_signaled = true;
@@ -411,13 +441,27 @@ class PosixConditionBase {
         return std::make_pair<WaitResult, size_t>(WaitResult::kTimeout, 0);
       }
 
-      if (timeout == std::chrono::milliseconds::max()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-      } else {
-        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - now);
-        auto sleep_time = std::min(remaining, std::chrono::milliseconds(1));
-        std::this_thread::sleep_for(sleep_time);
+      // Until something changes (the generation moves on) or the timeout; at most 50 ms at a time
+      // (a change not seen through a handle's own notification still gets noticed).
+      auto sleep_time = std::chrono::milliseconds(50);
+      if (timeout != std::chrono::milliseconds::max()) {
+        sleep_time = std::min(sleep_time, std::chrono::duration_cast<std::chrono::milliseconds>(
+                                              end_time - now) + std::chrono::milliseconds(1));
       }
+#if REX_PLATFORM_LINUX
+      timespec ts;
+      ts.tv_sec = time_t(sleep_time.count() / 1000);
+      ts.tv_nsec = long(sleep_time.count() % 1000) * 1000000L;
+      multi_wait_waiters_.fetch_add(1, std::memory_order_acq_rel);
+      if (multi_wait_generation_.load(std::memory_order_acquire) == generation) {
+        syscall(SYS_futex, reinterpret_cast<uint32_t*>(&multi_wait_generation_), FUTEX_WAIT_PRIVATE,
+                generation, &ts, nullptr, 0);
+      }
+      multi_wait_waiters_.fetch_sub(1, std::memory_order_acq_rel);
+#else
+      (void)generation;
+      std::this_thread::sleep_for(std::min(sleep_time, std::chrono::milliseconds(1)));
+#endif
     }
   }
 
@@ -430,6 +474,8 @@ class PosixConditionBase {
   inline virtual void post_execution() = 0;
   std::condition_variable cond_;
   std::mutex mutex_;
+  static inline std::atomic<uint32_t> multi_wait_generation_{0};
+  static inline std::atomic<uint32_t> multi_wait_waiters_{0};
 };
 
 // There really is no native POSIX handle for a single wait/signal construct
@@ -449,7 +495,7 @@ class PosixCondition<Event> : public PosixConditionBase {
   bool Signal() override {
     auto lock = std::unique_lock<std::mutex>(mutex_);
     signal_ = true;
-    cond_.notify_all();
+    NotifyAll();
     return true;
   }
 
@@ -486,7 +532,7 @@ class PosixCondition<Semaphore> : public PosixConditionBase {
       *out_previous_count = count_;
     }
     count_ += release_count;
-    cond_.notify_all();
+    NotifyAll();
     return true;
   }
 
@@ -494,7 +540,7 @@ class PosixCondition<Semaphore> : public PosixConditionBase {
   inline bool signaled() const override { return count_ > 0; }
   inline void post_execution() override {
     count_--;
-    cond_.notify_all();
+    NotifyAll();
   }
   uint32_t count_;
   const uint32_t maximum_count_;
@@ -518,7 +564,7 @@ class PosixCondition<Mutant> : public PosixConditionBase {
       --count_;
       // Free to be acquired by another thread
       if (count_ == 0) {
-        cond_.notify_all();
+        NotifyAll();
       }
       return true;
     }
@@ -550,7 +596,7 @@ class PosixCondition<Timer> : public PosixConditionBase {
   bool Signal() override {
     std::lock_guard<std::mutex> lock(mutex_);
     signal_ = true;
-    cond_.notify_all();
+    NotifyAll();
     return true;
   }
 
@@ -978,7 +1024,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
 
       exit_code_ = exit_code;
       signaled_ = true;
-      cond_.notify_all();
+      NotifyAll();
     }
     if (is_current_thread) {
       pthread_exit(reinterpret_cast<void*>(exit_code));
@@ -1449,6 +1495,7 @@ void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
     thread->handle_.exit_code_ = 0;
     thread->handle_.signaled_ = true;
     thread->handle_.cond_.notify_all();
+    PosixConditionBase::MultiWaitNotify();
   }
 
   current_thread_ = nullptr;
