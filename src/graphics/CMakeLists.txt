@@ -2,32 +2,26 @@
 # Namespace: rex::graphics
 #
 # Runtime-loaded via rex::system::LoadGpuPlugin; consumers never link this
-# target. The Xenos format layer is compiled into rexcore.
+# target. The Xenos format layer and the register/shader layer (register file,
+# microcode, shader analysis, the DXBC translator, draw math) are compiled into
+# rexcore.
 
 set(REXGPU_XENOS_SOURCES
     plugin_main.cpp
 
     # Core GPU types
-    flags.cpp
-    register_file.cpp
-    registers.cpp
-    pipeline/shader/shader.cpp
-    format/ucode.cpp
     sampler_info.cpp
 
     # GPU system
     graphics_system.cpp
     command_processor.cpp
     util/draw_extent_estimator.cpp
-    util/draw.cpp
     packet_disassembler.cpp
     primitive_processor.cpp
     pipeline/render_target/cache.cpp
     shared_memory.cpp
     pipeline/texture/cache.cpp
     pipeline/shader/interpreter.cpp
-    pipeline/shader/translator.cpp
-    pipeline/shader/translator_disasm.cpp
 )
 
 # SPIR-V shader translation
@@ -54,23 +48,8 @@ set(REXGPU_XENOS_VULKAN_SOURCES
     vulkan/texture_cache.cpp
 )
 
-# D3D12 backend
+# D3D12 backend (its DXBC shader translator is in rexcore)
 if(REXGLUE_USE_D3D12)
-    # DXBC third-party dependency
-    set(REXGPU_XENOS_DXBC_THIRDPARTY_SOURCES
-        ${REXGLUE_ROOT}/thirdparty/dxbc/DXBCChecksum.cpp
-    )
-
-    # DXBC shader translation (required for D3D12)
-    set(REXGPU_XENOS_DXBC_SOURCES
-        pipeline/shader/dxbc.cpp
-        pipeline/shader/dxbc_translator.cpp
-        pipeline/shader/dxbc_translator_alu.cpp
-        pipeline/shader/dxbc_translator_fetch.cpp
-        pipeline/shader/dxbc_translator_memexport.cpp
-        pipeline/shader/dxbc_translator_om.cpp
-    )
-
     # D3D12 GPU backend
     set(REXGPU_XENOS_D3D12_SOURCES
         d3d12/graphics_system.cpp
@@ -90,10 +69,7 @@ if(REXGLUE_USE_VULKAN)
 endif()
 
 if(REXGLUE_USE_D3D12)
-    list(APPEND REXGPU_XENOS_SOURCES
-        ${REXGPU_XENOS_DXBC_THIRDPARTY_SOURCES}
-        ${REXGPU_XENOS_DXBC_SOURCES}
-        ${REXGPU_XENOS_D3D12_SOURCES})
+    list(APPEND REXGPU_XENOS_SOURCES ${REXGPU_XENOS_D3D12_SOURCES})
 endif()
 
 add_library(rexgpu-xenos SHARED ${REXGPU_XENOS_SOURCES})
@@ -125,11 +101,6 @@ rex_target_pch(rexgpu-xenos
     <rex/graphics/format/ucode.h>
     <rex/graphics/pipeline/shader/shader.h>
 )
-
-if(REXGPU_XENOS_DXBC_THIRDPARTY_SOURCES)
-    set_source_files_properties(${REXGPU_XENOS_DXBC_THIRDPARTY_SOURCES}
-        PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-endif()
 
 # Everything PRIVATE: the plugin has no consumers. Never link the OBJECT
 # libraries (rexcore/rexui) here; rexruntime already contains those objects

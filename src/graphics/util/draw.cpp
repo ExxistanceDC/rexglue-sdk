@@ -750,18 +750,6 @@ void GetResolveEdramTileSpan(ResolveEdramInfo edram_info, ResolveCoordinateInfo 
   rows_out = y1 - y0;
 }
 
-const ResolveCopyShaderInfo resolve_copy_shader_info[size_t(ResolveCopyShaderIndex::kCount)] = {
-    {"Resolve Copy Fast 32bpp 1x/2xMSAA", false, 4, 4, 6, 3},
-    {"Resolve Copy Fast 32bpp 4xMSAA", false, 4, 4, 6, 3},
-    {"Resolve Copy Fast 64bpp 1x/2xMSAA", false, 4, 4, 5, 3},
-    {"Resolve Copy Fast 64bpp 4xMSAA", false, 3, 4, 5, 3},
-    {"Resolve Copy Full 8bpp", true, 2, 3, 6, 3},
-    {"Resolve Copy Full 16bpp", true, 2, 3, 5, 3},
-    {"Resolve Copy Full 32bpp", true, 2, 4, 5, 3},
-    {"Resolve Copy Full 64bpp", true, 2, 4, 5, 3},
-    {"Resolve Copy Full 128bpp", true, 2, 4, 4, 3},
-};
-
 bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
                     uint32_t draw_resolution_scale_x, uint32_t draw_resolution_scale_y,
                     bool fixed_rg16_truncated_to_minus_1_to_1,

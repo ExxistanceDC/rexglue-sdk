@@ -747,7 +747,12 @@ union alignas(uint32_t) RB_COLOR_INFO {
   };
   static constexpr Register register_index = XE_GPU_REG_RB_COLOR_INFO;
   // RB_COLOR[1-3]_INFO also use this format.
-  static const Register rt_register_indices[4];
+  static constexpr Register rt_register_indices[4] = {
+      XE_GPU_REG_RB_COLOR_INFO,
+      XE_GPU_REG_RB_COLOR1_INFO,
+      XE_GPU_REG_RB_COLOR2_INFO,
+      XE_GPU_REG_RB_COLOR3_INFO,
+  };
 };
 static_assert_size(RB_COLOR_INFO, sizeof(uint32_t));
 
@@ -791,7 +796,12 @@ union alignas(uint32_t) RB_BLENDCONTROL {
   };
   // RB_BLENDCONTROL[0-3] use this format.
   static constexpr Register register_index = XE_GPU_REG_RB_BLENDCONTROL0;
-  static const Register rt_register_indices[4];
+  static constexpr Register rt_register_indices[4] = {
+      XE_GPU_REG_RB_BLENDCONTROL0,
+      XE_GPU_REG_RB_BLENDCONTROL1,
+      XE_GPU_REG_RB_BLENDCONTROL2,
+      XE_GPU_REG_RB_BLENDCONTROL3,
+  };
 };
 static_assert_size(RB_BLENDCONTROL, sizeof(uint32_t));
 

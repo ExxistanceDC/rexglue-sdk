@@ -87,6 +87,30 @@ target_sources(rexcore PRIVATE
     ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/texture/conversion.cpp
 )
 
+# Xenos register and shader layer: register definitions, microcode parsing and analysis, the DXBC
+# shader translator and draw state math (viewports, resolves). Stateless like the format layer,
+# and shared so that GPU backends other than the rexgpu-xenos plugin can use them (one copy of
+# their cvars, in rexruntime).
+target_sources(rexcore PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/graphics/flags.cpp
+    ${PROJECT_SOURCE_DIR}/src/graphics/register_file.cpp
+    ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/shader.cpp
+    ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/translator.cpp
+    ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/translator_disasm.cpp
+    ${PROJECT_SOURCE_DIR}/src/graphics/util/draw.cpp
+)
+if(REXGLUE_USE_D3D12)
+    target_sources(rexcore PRIVATE
+        ${PROJECT_SOURCE_DIR}/thirdparty/dxbc/DXBCChecksum.cpp
+        ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/dxbc.cpp
+        ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/dxbc_translator.cpp
+        ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/dxbc_translator_alu.cpp
+        ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/dxbc_translator_fetch.cpp
+        ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/dxbc_translator_memexport.cpp
+        ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/dxbc_translator_om.cpp
+    )
+endif()
+
 target_include_directories(rexcore PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
     $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/include>
@@ -96,6 +120,7 @@ target_include_directories(rexcore PUBLIC
 target_include_directories(rexcore PRIVATE
     ${PROJECT_SOURCE_DIR}
     ${PROJECT_SOURCE_DIR}/thirdparty/cli11/include
+    ${PROJECT_SOURCE_DIR}/thirdparty/renderdoc  # rex/ui/renderdoc_api.h, via the shader layer
 )
 
 if(APPLE)
