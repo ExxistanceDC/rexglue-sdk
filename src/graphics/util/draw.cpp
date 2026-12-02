@@ -882,10 +882,14 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
     y1 = y0 + int32_t(xenos::kMaxResolveSize);
   }
 
-  assert_true(x0 < x1 && y0 < y1);
   if (x0 >= x1 || y0 >= y1) {
-    REXGPU_ERROR("Resolve region is empty");
-    return false;
+    // The rectangle lies entirely outside the window scissor. Hardware copies and clears nothing
+    // in that case, and callers treat a zero-extent info as a no-op. Titles using predicated
+    // tiling hit this constantly: every tile pass replays the resolves of all tiles, and with the
+    // bin predication not emulated, the other tiles' rectangles are clipped away by this tile's
+    // scissor and window offset (e.g. Forza Motorsport 4 renders 1280x720 as 3 bands).
+    REXGPU_DEBUG("Resolve region is empty (outside scissor); skipping");
+    return true;
   }
 
   info_out.coordinate_info.width_div_8 = uint32_t(x1 - x0) >> xenos::kResolveAlignmentPixelsLog2;
