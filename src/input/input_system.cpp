@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstring>
 
+#include <rex/chrono/clock.h>
 #include <rex/dbg.h>
 #include <rex/input/device_assignment.h>
 #include <rex/input/flags.h>
@@ -34,6 +35,10 @@ REXCVAR_DEFINE_BOOL(guide_button, false, "Input", "Enable guide button pass-thro
 
 REXCVAR_DEFINE_BOOL(vibration, true, "Input", "Enable controller vibration");
 
+REXCVAR_DEFINE_BOOL(input_wheel_log, false, "Input",
+                    "Log a wheel's axes and buttons as they change and the guest's force-feedback "
+                    "calls");
+
 REXCVAR_DEFINE_DOUBLE(left_stick_deadzone_percentage, 0.0, "Input",
                       "Deadzone applied to the left stick, as a fraction of its range")
     .range(0.0, 1.0);
@@ -51,6 +56,9 @@ constexpr uint32_t kSyntheticOrdinal = UINT32_MAX;
 
 // XN_SYS_INPUTDEVICESCHANGED
 constexpr uint32_t kXNotificationSystemInputDevicesChanged = 0x00000012;
+
+// What the guest asks of a wheel before it starts its force feedback (sub_828CE838: at least 5).
+constexpr uint32_t kWheelEffectSlots = 8;
 
 }  // namespace
 
@@ -258,12 +266,139 @@ X_RESULT InputSystem::GetCapabilities(uint32_t user_index, uint32_t flags,
   }
 
   RefreshDevices();
-  DeviceId chosen = ChooseDeviceForUser(user_index);
+  const DeviceId wheel = WheelForUser(user_index);
+  DeviceId chosen = wheel != DeviceId::kInvalid ? wheel : ChooseDeviceForUser(user_index);
   auto* driver = DriverForDevice(chosen);
   if (!driver) {
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
-  return driver->GetDeviceCapabilities(chosen, flags, out_caps);
+  const X_RESULT result = driver->GetDeviceCapabilities(chosen, flags, out_caps);
+  if (result == X_ERROR_SUCCESS && wheel != DeviceId::kInvalid && fake_wheel_) {
+    out_caps->sub_type = XINPUT_DEVSUBTYPE_WHEEL;
+    out_caps->flags = static_cast<uint16_t>(out_caps->flags | X_INPUT_CAPS_FFB_SUPPORTED);
+    out_caps->gamepad.thumb_lx = 900;
+    out_caps->gamepad.thumb_rx = 0;
+  }
+  return result;
+}
+
+DeviceId InputSystem::WheelForUser(uint32_t user_index) const {
+  if (!assignment_) {
+    return DeviceId::kInvalid;
+  }
+  std::vector<DeviceId> ids;
+  assignment_->DevicesForUser(user_index, ids);
+  for (DeviceId id : ids) {
+    const DeviceInfo* info = DeviceInfoFor(id);
+    if (info && (info->force_feedback || fake_wheel_)) {
+      return id;
+    }
+  }
+  return DeviceId::kInvalid;
+}
+
+void InputSystem::SetFakeWheel(bool fake) {
+  std::lock_guard lock(mutex_);
+  fake_wheel_ = fake;
+}
+
+X_RESULT InputSystem::GetWheelEffectSlots(uint32_t user_index, uint32_t* out_slots) {
+  std::lock_guard lock(mutex_);
+  if (WheelForUser(user_index) == DeviceId::kInvalid) {
+    return X_ERROR_DEVICE_NOT_CONNECTED;
+  }
+  *out_slots = kWheelEffectSlots;
+  if (REXCVAR_GET(input_wheel_log)) {
+    REXLOG_INFO("[wheel] GetDeviceInfo: {} effect slots", kWheelEffectSlots);
+  }
+  return X_ERROR_SUCCESS;
+}
+
+void InputSystem::LogWheelEffect(const WheelEffect& effect) {
+  if (effect.type != WheelEffectType::kConstant) {
+    REXLOG_INFO(
+        "[wheel] effect {}: type {}, gain {}, coefficient {} / {}, saturation {} / {}, dead band {}",
+        effect.id, static_cast<uint32_t>(effect.type), effect.gain, effect.coefficient_positive,
+        effect.coefficient_negative, effect.saturation_positive, effect.saturation_negative,
+        effect.dead_band);
+    return;
+  }
+  if (wheel_log_updates_ == 0) {
+    wheel_log_min_ = wheel_log_max_ = effect.magnitude;
+  }
+  wheel_log_updates_++;
+  wheel_log_min_ = std::min(wheel_log_min_, effect.magnitude);
+  wheel_log_max_ = std::max(wheel_log_max_, effect.magnitude);
+  wheel_log_last_ = effect.magnitude;
+  const uint64_t now = rex::chrono::Clock::QueryHostUptimeMillis();
+  if (now - wheel_log_ms_ >= 1000) {
+    REXLOG_INFO("[wheel] constant force {}: gain {}, {} updates, {} to {}, last {}", effect.id,
+                effect.gain, wheel_log_updates_, wheel_log_min_, wheel_log_max_, wheel_log_last_);
+    wheel_log_ms_ = now;
+    wheel_log_updates_ = 0;
+  }
+}
+
+X_RESULT InputSystem::SetWheelEffect(uint32_t user_index, const WheelEffect& effect) {
+  std::lock_guard lock(mutex_);
+  const DeviceId wheel = WheelForUser(user_index);
+  auto* driver = DriverForDevice(wheel);
+  if (!driver) {
+    return X_ERROR_DEVICE_NOT_CONNECTED;
+  }
+  if (REXCVAR_GET(input_wheel_log)) {
+    LogWheelEffect(effect);
+  }
+  if (fake_wheel_) {
+    if (effect.type == WheelEffectType::kConstant && GetVibrationEnabled()) {
+      const auto motor = static_cast<uint16_t>(std::min(std::abs(effect.magnitude), 127) * 516);
+      X_INPUT_VIBRATION vibration = {};
+      vibration.left_motor_speed = static_cast<uint16_t>(effect.magnitude < 0 ? motor : 0);
+      vibration.right_motor_speed = static_cast<uint16_t>(effect.magnitude > 0 ? motor : 0);
+      driver->SetDeviceVibration(wheel, &vibration);
+    }
+    return X_ERROR_SUCCESS;
+  }
+  const X_RESULT result = driver->SetDeviceWheelEffect(wheel, effect);
+  if (result != X_ERROR_SUCCESS) {
+    REXLOG_WARN("Wheel: effect {} refused ({:08X}).", effect.id, result);
+  }
+  return X_ERROR_SUCCESS;
+}
+
+X_RESULT InputSystem::StartWheelEffect(uint32_t user_index, uint32_t effect_id, bool start) {
+  std::lock_guard lock(mutex_);
+  const DeviceId wheel = WheelForUser(user_index);
+  auto* driver = DriverForDevice(wheel);
+  if (!driver) {
+    return X_ERROR_DEVICE_NOT_CONNECTED;
+  }
+  if (REXCVAR_GET(input_wheel_log)) {
+    REXLOG_INFO("[wheel] effect {} {}", effect_id, start ? "started" : "stopped");
+  }
+  if (!fake_wheel_) {
+    driver->StartDeviceWheelEffect(wheel, effect_id, start);
+  }
+  return X_ERROR_SUCCESS;
+}
+
+X_RESULT InputSystem::ResetWheel(uint32_t user_index) {
+  std::lock_guard lock(mutex_);
+  const DeviceId wheel = WheelForUser(user_index);
+  auto* driver = DriverForDevice(wheel);
+  if (!driver) {
+    return X_ERROR_DEVICE_NOT_CONNECTED;
+  }
+  if (REXCVAR_GET(input_wheel_log)) {
+    REXLOG_INFO("[wheel] reset");
+  }
+  if (fake_wheel_) {
+    X_INPUT_VIBRATION silence = {};
+    driver->SetDeviceVibration(wheel, &silence);
+  } else {
+    driver->ResetDeviceWheel(wheel);
+  }
+  return X_ERROR_SUCCESS;
 }
 
 void InputSystem::UpdateConnectedUser(uint32_t user_index, bool connected) {

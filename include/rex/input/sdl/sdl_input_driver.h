@@ -18,6 +18,7 @@
 #include <vector>
 
 #include <rex/input/input_driver.h>
+#include <rex/input/sdl/sdl_wheel.h>
 
 #include <SDL3/SDL.h>
 
@@ -45,6 +46,9 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener 
   X_RESULT SetDevicePadEffects(DeviceId id, const PadEffects& effects) override;
   X_RESULT SetDeviceTriggerRumble(DeviceId id, uint16_t left, uint16_t right,
                                   uint32_t duration_ms) override;
+  X_RESULT SetDeviceWheelEffect(DeviceId id, const WheelEffect& effect) override;
+  X_RESULT StartDeviceWheelEffect(DeviceId id, uint32_t effect_id, bool start) override;
+  X_RESULT ResetDeviceWheel(DeviceId id) override;
   void OnWindowAvailable(rex::ui::Window* window) override;
 
  private:
@@ -93,6 +97,19 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener 
     bool bluetooth = false;
   };
 
+  // A wheel opened as a joystick (no gamepad layout), and what the guest last read of it.
+  struct WheelEntry {
+    std::shared_ptr<SdlWheel> wheel;
+    X_INPUT_STATE state = {};
+    bool is_active = false;
+  };
+  // A separate pedal set or shifter, opened for the wheel to read.
+  struct WheelExtra {
+    SDL_Joystick* joystick = nullptr;
+    SDL_JoystickID instance_id = 0;
+    bool pedals = false;
+  };
+
   // WindowListener
   void OnClosing(rex::ui::UIEvent& e) override;
   void OnLostFocus(rex::ui::UISetupEvent& e) override;
@@ -102,6 +119,10 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener 
   std::unique_lock<std::mutex> DrainAndLock();
   void ProcessEventLocked(const SDL_Event& event);
   void OnJoystickDeviceAddedLocked(const SDL_Event& event);
+  void OnJoystickDeviceRemovedLocked(const SDL_Event& event);
+  WheelEntry* FindWheel(DeviceId id);
+  void AttachWheelExtrasLocked(SdlWheel& wheel);
+  void QueueWheelFlush(const std::shared_ptr<SdlWheel>& wheel);
   void OnControllerDeviceAddedLocked(const SDL_Event& event);
   void OnControllerDeviceRemovedLocked(const SDL_Event& event);
   void OnControllerDeviceAxisMotionLocked(const SDL_Event& event);
@@ -131,6 +152,9 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener 
   // Appended in connection order, never re-sorted, and unbounded: the
   // assignment decides how many the guest sees.
   std::vector<ControllerState> controllers_;
+  std::vector<WheelEntry> wheels_;         // under controllers_mutex_, as is wheel_extras_
+  std::vector<WheelExtra> wheel_extras_;
+  bool haptic_initialized_ = false;
   std::mutex controllers_mutex_;
   std::mutex event_queue_mutex_;
   std::vector<SDL_Event> pending_events_;

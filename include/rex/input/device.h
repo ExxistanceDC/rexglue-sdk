@@ -68,6 +68,7 @@ struct DeviceInfo {
   Connection connection = Connection::kUnknown;
   bool rumble = false;
   bool trigger_rumble = false;
+  bool force_feedback = false;  // a wheel whose driver takes SetDeviceWheelEffect
 };
 
 }  // namespace rex::input

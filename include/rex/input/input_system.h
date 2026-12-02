@@ -105,6 +105,19 @@ class InputSystem : public system::IInputSystem {
   /// the drivers again.
   std::vector<DeviceInfo> Devices();
 
+  /// A guest user's force-feedback wheel, for the guest's XInputdFF* calls. Each returns
+  /// X_ERROR_DEVICE_NOT_CONNECTED when the user has none. GetWheelEffectSlots gives how many
+  /// effects it holds; the others pass on to InputDriver's calls of the same name, and a wheel
+  /// refusing one is logged, not reported: the guest restarts all its effects on an error.
+  X_RESULT GetWheelEffectSlots(uint32_t user_index, uint32_t* out_slots);
+  X_RESULT SetWheelEffect(uint32_t user_index, const WheelEffect& effect);
+  X_RESULT StartWheelEffect(uint32_t user_index, uint32_t effect_id, bool start);
+  X_RESULT ResetWheel(uint32_t user_index);
+
+  /// Testing without a wheel: the guest sees the user's first device as a force-feedback wheel,
+  /// and its constant force turns a pad's left or right motor by its sign.
+  void SetFakeWheel(bool fake);
+
  private:
   using JoystickValue = std::pair<uint16_t, uint16_t>;
   /// Re-enumerates every driver and notifies the assignment when the set
@@ -115,6 +128,12 @@ class InputSystem : public system::IInputSystem {
   /// The device that speaks for a user, preferring the one most recently in
   /// the player's hands.
   DeviceId ChooseDeviceForUser(uint32_t user_index) const;
+  /// The user's force-feedback wheel (with SetFakeWheel, the user's first device), else
+  /// kInvalid. The guest decides wheel or pad once per connection, so a wheel keeps answering
+  /// for its user whatever else was touched last.
+  DeviceId WheelForUser(uint32_t user_index) const;
+  /// input_wheel_log: one line per call, the per-frame constant force summed up per second.
+  void LogWheelEffect(const WheelEffect& effect);
 
   /// The user's devices merged; with `for_guest` and a guest device filter, the devices it
   /// refuses still count as connected but add nothing.
@@ -155,6 +174,12 @@ class InputSystem : public system::IInputSystem {
   bool first_user_follows_press_ = false;  // under mutex_
   // Masked out per user until the guest sees them released.
   std::array<uint16_t, kMaxGuestUsers> consumed_buttons_ = {};
+
+  // input_wheel_log: the constant force since the last summary line (under mutex_).
+  uint64_t wheel_log_ms_ = 0;
+  uint32_t wheel_log_updates_ = 0;
+  int32_t wheel_log_min_ = 0, wheel_log_max_ = 0, wheel_log_last_ = 0;
+  bool fake_wheel_ = false;  // under mutex_
 
   // The device list is re-enumerated on every query, from the guest's threads and from host UI
   // reading the pads while a dialog is open (the drawing thread): one query at a time.

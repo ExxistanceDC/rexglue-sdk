@@ -183,6 +183,12 @@ u32 XamInputGetKeystrokeEx_entry(mapped_u32 user_index_ptr, u32 flags,
   return result;
 }
 
+u32 XamInputGetUserVibrationLevel_entry(u32 user_index, mapped_u32 level) {
+  // Asked before every rumble of a force-feedback wheel, so once a frame: no level is known, and
+  // the guest carries on with its own.
+  return X_ERROR_FUNCTION_FAILED;
+}
+
 i32 XamUserGetDeviceContext_entry(u32 user_index, u32 unk, mapped_u32 out_ptr) {
   // Games check the result - usually with some masking.
   // If this function fails they assume zero, so let's fail AND
@@ -217,7 +223,8 @@ REX_EXPORT_STUB(__imp__XamInputGetFailedConnectionOrBind);
 REX_EXPORT_STUB(__imp__XamInputGetKeyLocks);
 REX_EXPORT_STUB(__imp__XamInputGetKeystrokeHud);
 REX_EXPORT_STUB(__imp__XamInputGetKeystrokeHudEx);
-REX_EXPORT_STUB_RETURN(__imp__XamInputGetUserVibrationLevel, X_ERROR_FUNCTION_FAILED);
+REX_EXPORT(__imp__XamInputGetUserVibrationLevel,
+           rex::kernel::xam::XamInputGetUserVibrationLevel_entry)
 REX_EXPORT_STUB(__imp__XamInputNonControllerGetRaw);
 REX_EXPORT_STUB(__imp__XamInputNonControllerGetRawEx);
 REX_EXPORT_STUB(__imp__XamInputNonControllerSetRaw);

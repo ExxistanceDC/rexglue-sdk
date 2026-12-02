@@ -290,6 +290,12 @@ void SDLInputDriver::OnWindowAvailable(rex::ui::Window* window) {
       }
       SDL_Gamepad_initialized_ = true;
 
+      // A wheel's force feedback; without it a wheel still steers.
+      haptic_initialized_ = SDL_InitSubSystem(SDL_INIT_HAPTIC);
+      if (!haptic_initialized_) {
+        REXLOG_WARN("SDL: no haptics subsystem, so no force feedback: {}", SDL_GetError());
+      }
+
       // Load custom controller mappings if available
       if (!REXCVAR_GET(hid_mappings_file).empty()) {
         std::filesystem::path mappings_path(REXCVAR_GET(hid_mappings_file));
@@ -343,6 +349,19 @@ void SDLInputDriver::OnClosing(rex::ui::UIEvent&) {
         SDL_CloseGamepad(controller.sdl);
       }
       controllers_.clear();
+      // No force left on a wheel after the game.
+      for (auto& entry : wheels_) {
+        entry.wheel->Close();
+      }
+      wheels_.clear();
+      for (auto& extra : wheel_extras_) {
+        SDL_CloseJoystick(extra.joystick);
+      }
+      wheel_extras_.clear();
+    }
+    if (haptic_initialized_) {
+      SDL_QuitSubSystem(SDL_INIT_HAPTIC);
+      haptic_initialized_ = false;
     }
     if (SDL_Gamepad_initialized_) {
       SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
@@ -405,6 +424,11 @@ void SDLInputDriver::EnumerateDevices(std::vector<DeviceInfo>& out) {
         SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false);
     out.push_back(info);
   }
+  for (const auto& entry : wheels_) {
+    DeviceInfo info;
+    entry.wheel->FillInfo(&info);
+    out.push_back(info);
+  }
 }
 
 X_RESULT SDLInputDriver::GetDeviceCapabilities(DeviceId id, uint32_t flags,
@@ -417,6 +441,11 @@ X_RESULT SDLInputDriver::GetDeviceCapabilities(DeviceId id, uint32_t flags,
   QueueControllerUpdate();
 
   auto guard = DrainAndLock();
+
+  if (auto* entry = FindWheel(id)) {
+    entry->wheel->FillCapabilities(out_caps);
+    return X_ERROR_SUCCESS;
+  }
 
   auto controller = FindController(id);
   if (!controller) {
@@ -442,6 +471,25 @@ X_RESULT SDLInputDriver::GetDeviceState(DeviceId id, X_INPUT_STATE* out_state) {
   }
 
   auto guard = DrainAndLock();
+
+  if (auto* entry = FindWheel(id)) {
+    // Inactive, the wheel reads as untouched and holds no force.
+    if (entry->wheel->SetActive(is_active)) {
+      QueueWheelFlush(entry->wheel);
+    }
+    X_INPUT_GAMEPAD gamepad = {};
+    if (is_active) {
+      entry->wheel->ReadState(&gamepad);
+    }
+    if (is_active != entry->is_active ||
+        std::memcmp(&gamepad, &entry->state.gamepad, sizeof(gamepad)) != 0) {
+      entry->state.packet_number++;
+      entry->is_active = is_active;
+      entry->state.gamepad = gamepad;
+    }
+    std::memcpy(out_state, &entry->state, sizeof(*out_state));
+    return X_ERROR_SUCCESS;
+  }
 
   auto controller = FindController(id);
   if (!controller) {
@@ -474,6 +522,10 @@ X_RESULT SDLInputDriver::SetDeviceVibration(DeviceId id, X_INPUT_VIBRATION* vibr
   QueueControllerUpdate();
 
   auto guard = DrainAndLock();
+
+  if (FindWheel(id)) {
+    return X_ERROR_SUCCESS;  // no rumble motors: its force feedback is the wheel's output
+  }
 
   auto controller = FindController(id);
   if (!controller) {
@@ -535,6 +587,67 @@ X_RESULT SDLInputDriver::SetDeviceTriggerRumble(DeviceId id, uint16_t left, uint
     return X_ERROR_FUNCTION_FAILED;
   }
   return X_ERROR_SUCCESS;
+}
+
+X_RESULT SDLInputDriver::SetDeviceWheelEffect(DeviceId id, const WheelEffect& effect) {
+  auto guard = DrainAndLock();
+  auto* entry = FindWheel(id);
+  if (!entry || !entry->wheel->force_feedback()) {
+    return X_ERROR_FUNCTION_FAILED;
+  }
+  if (entry->wheel->SetEffect(effect)) {
+    QueueWheelFlush(entry->wheel);
+  }
+  return X_ERROR_SUCCESS;
+}
+
+X_RESULT SDLInputDriver::StartDeviceWheelEffect(DeviceId id, uint32_t effect_id, bool start) {
+  auto guard = DrainAndLock();
+  auto* entry = FindWheel(id);
+  if (!entry || !entry->wheel->force_feedback()) {
+    return X_ERROR_FUNCTION_FAILED;
+  }
+  if (entry->wheel->StartEffect(effect_id, start)) {
+    QueueWheelFlush(entry->wheel);
+  }
+  return X_ERROR_SUCCESS;
+}
+
+X_RESULT SDLInputDriver::ResetDeviceWheel(DeviceId id) {
+  auto guard = DrainAndLock();
+  auto* entry = FindWheel(id);
+  if (!entry || !entry->wheel->force_feedback()) {
+    return X_ERROR_FUNCTION_FAILED;
+  }
+  if (entry->wheel->Reset()) {
+    QueueWheelFlush(entry->wheel);
+  }
+  return X_ERROR_SUCCESS;
+}
+
+SDLInputDriver::WheelEntry* SDLInputDriver::FindWheel(DeviceId id) {
+  for (auto& entry : wheels_) {
+    if (entry.wheel->id() == id) {
+      return &entry;
+    }
+  }
+  return nullptr;
+}
+
+void SDLInputDriver::QueueWheelFlush(const std::shared_ptr<SdlWheel>& wheel) {
+  if (attached_window_ && wheel->ClaimFlush()) {
+    attached_window_->app_context().CallInUIThread([wheel]() { wheel->Flush(); });
+  }
+}
+
+void SDLInputDriver::AttachWheelExtrasLocked(SdlWheel& wheel) {
+  for (const auto& extra : wheel_extras_) {
+    if (extra.pedals) {
+      wheel.SetPedals(extra.joystick);
+    } else {
+      wheel.SetShifter(extra.joystick);
+    }
+  }
 }
 
 bool SDLInputDriver::SendDualSenseLocked(ControllerState& state, bool lights, bool triggers) {
@@ -623,6 +736,13 @@ X_RESULT SDLInputDriver::GetDeviceKeystroke(DeviceId id, uint32_t flags,
   assert(sdl_events_initialized_ && SDL_Gamepad_initialized_);
   if (!out_keystroke) {
     return X_ERROR_BAD_ARGUMENTS;
+  }
+
+  {
+    auto guard = DrainAndLock();
+    if (FindWheel(id)) {
+      return X_ERROR_EMPTY;  // the guest reads a wheel through its state
+    }
   }
 
   // The order of this list is also the order in which events are send if
@@ -796,6 +916,9 @@ void SDLInputDriver::ProcessEventLocked(const SDL_Event& event) {
     case SDL_EVENT_JOYSTICK_ADDED:
       OnJoystickDeviceAddedLocked(event);
       break;
+    case SDL_EVENT_JOYSTICK_REMOVED:
+      OnJoystickDeviceRemovedLocked(event);
+      break;
     case SDL_EVENT_GAMEPAD_ADDED:
       OnControllerDeviceAddedLocked(event);
       break;
@@ -827,6 +950,33 @@ void SDLInputDriver::OnJoystickDeviceAddedLocked(const SDL_Event& event) {
       "HasGamepadMapping({})",
       name ? name : "?", SDL_GetJoystickVendorForID(id), SDL_GetJoystickProductForID(id), guid_text,
       is_gamepad);
+  if (SdlWheel::IsWheel(id)) {
+    if (auto wheel = SdlWheel::Open(id, AllocateDeviceId())) {
+      AttachWheelExtrasLocked(*wheel);
+      WheelEntry entry;
+      entry.wheel = std::move(wheel);
+      wheels_.push_back(std::move(entry));
+    }
+    return;
+  }
+  if (SdlWheel::IsPedals(id) || SdlWheel::IsShifter(id)) {
+    SDL_Joystick* joystick = SDL_OpenJoystick(id);
+    if (!joystick) {
+      REXLOG_WARN("Wheel: could not open \"{}\": {}", name ? name : "?", SDL_GetError());
+      return;
+    }
+    WheelExtra extra;
+    extra.joystick = joystick;
+    extra.instance_id = id;
+    extra.pedals = SdlWheel::IsPedals(id);
+    wheel_extras_.push_back(extra);
+    REXLOG_INFO("Wheel: \"{}\" read as the wheel's {}.", name ? name : "?",
+                extra.pedals ? "pedals" : "shifter");
+    for (auto& entry : wheels_) {
+      AttachWheelExtrasLocked(*entry.wheel);
+    }
+    return;
+  }
   if (!is_gamepad) {
     REXLOG_WARN(
         "SDL JoystickAdded: \"{}\" has no gamepad mapping, so it will not be usable. Add one to "
@@ -835,7 +985,38 @@ void SDLInputDriver::OnJoystickDeviceAddedLocked(const SDL_Event& event) {
   }
 }
 
+void SDLInputDriver::OnJoystickDeviceRemovedLocked(const SDL_Event& event) {
+  const SDL_JoystickID id = event.jdevice.which;
+  for (auto it = wheels_.begin(); it != wheels_.end(); ++it) {
+    if (it->wheel->instance_id() == id) {
+      REXLOG_INFO("Wheel: removed.");
+      auto wheel = it->wheel;
+      wheels_.erase(it);
+      if (attached_window_) {
+        attached_window_->app_context().CallInUIThread([wheel]() { wheel->Close(); });
+      }
+      return;
+    }
+  }
+  for (auto it = wheel_extras_.begin(); it != wheel_extras_.end(); ++it) {
+    if (it->instance_id == id) {
+      for (auto& entry : wheels_) {
+        entry.wheel->ForgetDevice(it->joystick);
+      }
+      SDL_CloseJoystick(it->joystick);
+      wheel_extras_.erase(it);
+      return;
+    }
+  }
+}
+
 void SDLInputDriver::OnControllerDeviceAddedLocked(const SDL_Event& event) {
+  // Opened as a joystick when it was added (OnJoystickDeviceAddedLocked), also if SDL or the
+  // mappings file has a gamepad layout for it.
+  if (SdlWheel::IsWheel(event.gdevice.which) || SdlWheel::IsPedals(event.gdevice.which) ||
+      SdlWheel::IsShifter(event.gdevice.which)) {
+    return;
+  }
   const auto controller = SDL_OpenGamepad(event.gdevice.which);
   if (!controller) {
     assert_always();

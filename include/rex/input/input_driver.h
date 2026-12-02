@@ -39,6 +39,28 @@ struct PadEffects {
   bool operator==(const PadEffects&) const = default;
 };
 
+/// The effect types of the guest's force-feedback calls (XInputdFFSetEffect).
+enum class WheelEffectType : uint32_t {
+  kConstant = 1,
+  kSpring = 8,
+  kDamper = 9,
+  kInertia = 10,
+  kFriction = 11,
+};
+
+/// One force-feedback effect as the guest describes it, in its own units.
+struct WheelEffect {
+  uint32_t id = 0;  // the guest's number for the effect
+  WheelEffectType type = WheelEffectType::kConstant;
+  int32_t gain = 255;                  // 0-255
+  int32_t magnitude = 0;               // kConstant: -127-127, positive = towards positive steering
+  int32_t coefficient_positive = 0;    // conditions: -127-127
+  int32_t coefficient_negative = 0;    //
+  int32_t saturation_positive = 255;   // conditions: 0-255
+  int32_t saturation_negative = 255;   //
+  int32_t dead_band = 0;               // conditions: 0-255
+};
+
 class InputDriver {
  public:
   virtual ~InputDriver() = default;
@@ -68,6 +90,16 @@ class InputDriver {
                                           uint32_t /*duration_ms*/) {
     return X_ERROR_FUNCTION_FAILED;
   }
+  /// Creates the wheel's effect `effect.id`, or replaces what it does. Takes effect soon after the
+  /// call, off the caller's thread: a wheel's USB write can take milliseconds.
+  virtual X_RESULT SetDeviceWheelEffect(DeviceId /*id*/, const WheelEffect& /*effect*/) {
+    return X_ERROR_FUNCTION_FAILED;
+  }
+  virtual X_RESULT StartDeviceWheelEffect(DeviceId /*id*/, uint32_t /*effect_id*/, bool /*start*/) {
+    return X_ERROR_FUNCTION_FAILED;
+  }
+  /// Stops and forgets every effect of the wheel: no force left on it.
+  virtual X_RESULT ResetDeviceWheel(DeviceId /*id*/) { return X_ERROR_FUNCTION_FAILED; }
 
   virtual void OnWindowAvailable(rex::ui::Window* /*window*/) {}
 
