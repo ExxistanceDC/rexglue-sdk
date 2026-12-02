@@ -132,6 +132,12 @@ class IGpuObserver {
   // A draw packet that passed predication, before the backend executes it.
   virtual void OnDraw(const GpuDrawInfo& draw) { (void)draw; }
 
+  // Asked after OnDraw for every draw (resolves included): true when the observer rendered it
+  // itself and made its guest-visible results available (a resolve's output in guest memory, as
+  // readback_resolve would), so the backend skips it. For a native renderer presenting its own
+  // frames; it answers the same for a whole frame, and false again once it can no longer render.
+  virtual bool RendersDraws() { return false; }
+
   // PM4_VIZ_QUERY: begin or end viz query `id` (0-63). Between them, draws with PA_SC_VIZ_QUERY
   // enabled count towards it. The backends answer every query "visible".
   virtual void OnVizQuery(uint32_t id, bool end) {

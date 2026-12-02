@@ -668,6 +668,14 @@ bool CommandProcessor::ObserverClaimsOcclusionQuery() {
   return claimed;
 }
 
+bool CommandProcessor::ObserverRendersDraws() {
+  bool renders = false;
+  NotifyObservers([&](system::IGpuObserver& o) {
+    if (o.RendersDraws()) renders = true;
+  });
+  return renders;
+}
+
 bool CommandProcessor::GetObserverSwapSource(system::GpuSwapSource& source) {
   if (!graphics_system_) return false;
   const uint32_t count = graphics_system_->observer_count();
@@ -1611,6 +1619,7 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
     const bool viz_query_test = viz_query.viz_query_ena && viz_query.kill_pix_post_hi_z;
     bool major_mode_explicit =
         xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type);
+    bool observer_rendered = false;
     if (graphics_system_->observer_count()) {
       system::GpuDrawInfo info;
       info.registers = register_file_->values;
@@ -1641,8 +1650,9 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
       info.viz_query_test = viz_query_test;
       CollectObserverMemoryRanges(info);
       NotifyObservers([&](system::IGpuObserver& o) { o.OnDraw(info); });
+      observer_rendered = ObserverRendersDraws();
     }
-    if (!viz_query_test) {
+    if (!viz_query_test && !observer_rendered) {
       // TODO(Triang3l): Don't drop the draw call completely if the vertex
       // shader has memexport.
       // TODO(Triang3l || JoelLinn): Handle this properly in the render
