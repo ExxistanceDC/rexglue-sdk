@@ -32,6 +32,10 @@
 
 REXCVAR_DEFINE_BOOL(d3d12_allow_variable_refresh_rate_and_tearing, true, "UI/D3D12",
                     "Allow variable refresh rate and tearing");
+REXCVAR_DEFINE_BOOL(d3d12_present_vsync, true, "UI/D3D12",
+                    "Show each presented frame from the display's next refresh on (no tearing). "
+                    "false: present immediately, tearing allowed with "
+                    "d3d12_allow_variable_refresh_rate_and_tearing");
 
 namespace rex::ui::d3d12 {
 
@@ -1155,9 +1159,18 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(bool execute_ui_drawe
   // fullscreen is ever used in, the allow tearing flag must not be passed in
   // fullscreen, but DXGI fullscreen is largely unneeded with the flip
   // presentation model used in Direct3D 12).
+  // d3d12_present_vsync (default): sync interval 1 instead. Each guest frame is presented once,
+  // from the guest output thread as it arrives (no UI drawer attached), at any point of the
+  // display's scanout - without a refresh wait a fixed-refresh display in borderless fullscreen
+  // would show a tear line in every frame. (UI thread paints were vblank-aligned by the UI tick.)
+  // The flip queue (3 buffers, DXGI_PRESENT_RESTART dropping a frame still waiting) absorbs the
+  // wait: the CPU does not block on it.
+  const bool vsync = REXCVAR_GET(d3d12_present_vsync);
   HRESULT present_result = paint_context_.swap_chain->Present(
-      0, DXGI_PRESENT_RESTART |
-             (paint_context_.swap_chain_allows_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0));
+      vsync ? 1 : 0,
+      DXGI_PRESENT_RESTART | (!vsync && paint_context_.swap_chain_allows_tearing
+                                  ? DXGI_PRESENT_ALLOW_TEARING
+                                  : 0));
   // Even if presentation has failed, work might have been enqueued anyway
   // internally before the failure according to Jesse Natalie from the DirectX
   // Discord server.

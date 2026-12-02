@@ -13,20 +13,42 @@
 
 #include <algorithm>
 
+#include <rex/ui/imgui_drawer.h>
 #include <rex/ui/immediate_drawer.h>
+#include <rex/ui/window.h>
+#include <rex/ui/windowed_app_context.h>
 
 namespace rex::ui {
 
 AchievementToastDialog::AchievementToastDialog(ImGuiDrawer* drawer,
                                                ImmediateDrawer* immediate_drawer,
                                                rex::Runtime* runtime)
-    : AchievementNotificationDialog(drawer), icon_cache_(immediate_drawer, runtime) {}
+    : AchievementNotificationDialog(drawer),
+      icon_cache_(immediate_drawer, runtime),
+      handle_(std::make_shared<AchievementToastDialog*>(this)) {
+  // Nothing to show yet: out of the drawer until the first toast (UI thread).
+  imgui_drawer()->RemoveDialog(this);
+}
 
-AchievementToastDialog::~AchievementToastDialog() {}
+AchievementToastDialog::~AchievementToastDialog() {
+  *handle_ = nullptr;
+}
 
 void AchievementToastDialog::Push(const rex::system::AchievementEvent& event) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  queue_.push_back({event, std::chrono::steady_clock::now()});
+  bool attach;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    queue_.push_back({event, std::chrono::steady_clock::now()});
+    attach = !attach_requested_;
+    attach_requested_ = true;
+  }
+  if (attach) {
+    imgui_drawer()->window()->app_context().CallInUIThread([handle = handle_] {
+      if (*handle) {
+        (*handle)->imgui_drawer()->AddDialog(*handle);
+      }
+    });
+  }
 }
 
 void AchievementToastDialog::OnDraw(ImGuiIO& io) {
@@ -34,6 +56,7 @@ void AchievementToastDialog::OnDraw(ImGuiIO& io) {
 
   PendingToast toast;
   float age = 0.0f;
+  bool empty;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     while (!queue_.empty()) {
@@ -47,10 +70,18 @@ void AchievementToastDialog::OnDraw(ImGuiIO& io) {
         break;
       }
     }
-    if (queue_.empty()) {
-      return;
+    empty = queue_.empty();
+    if (empty) {
+      attach_requested_ = false;
+    } else {
+      toast = queue_.front();
     }
-    toast = queue_.front();
+  }
+  if (empty) {
+    // The last toast is gone: out of the drawer until the next Push (removing the dialog being
+    // drawn is allowed; the drawer detaches after its loop).
+    imgui_drawer()->RemoveDialog(this);
+    return;
   }
 
   float alpha = 1.0f;

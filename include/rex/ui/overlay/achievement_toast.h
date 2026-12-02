@@ -13,6 +13,7 @@
 
 #include <chrono>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <rex/ui/overlay/achievement_notification.h>
@@ -50,6 +51,14 @@ class AchievementToastDialog : public AchievementNotificationDialog {
   std::mutex mutex_;
   std::deque<PendingToast> queue_;
   AchievementIconCache icon_cache_;
+
+  // The dialog is in the ImGui drawer only while a toast is queued. Any dialog there makes the
+  // presenter paint from the UI thread at every display refresh, on top of each guest frame (180
+  // presents a second on a 120 Hz display), where it would otherwise present each guest frame once.
+  // attach_requested_ (under mutex_): queued toasts, the dialog added or about to be. handle_: this
+  // dialog for the UI thread call that adds it, cleared when it is destroyed (UI thread both).
+  bool attach_requested_ = false;
+  std::shared_ptr<AchievementToastDialog*> handle_;
 };
 
 }  // namespace rex::ui
