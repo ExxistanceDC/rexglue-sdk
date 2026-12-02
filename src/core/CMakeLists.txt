@@ -103,6 +103,7 @@ if(REXGLUE_USE_D3D12)
     target_sources(rexcore PRIVATE
         ${PROJECT_SOURCE_DIR}/thirdparty/dxbc/DXBCChecksum.cpp
         ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/dxbc.cpp
+        ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/dxbc_geometry_shader.cpp
         ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/dxbc_translator.cpp
         ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/dxbc_translator_alu.cpp
         ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/dxbc_translator_fetch.cpp
