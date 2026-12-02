@@ -230,6 +230,12 @@ bool InputSystem::ActiveDevice(uint32_t user_index, DeviceInfo* out_info) {
   return true;
 }
 
+X_RESULT InputSystem::SetPadEffects(DeviceId id, const PadEffects& effects) {
+  std::lock_guard lock(mutex_);
+  auto* driver = DriverForDevice(id);
+  return driver ? driver->SetDevicePadEffects(id, effects) : X_ERROR_DEVICE_NOT_CONNECTED;
+}
+
 X_RESULT InputSystem::GetCapabilities(uint32_t user_index, uint32_t flags,
                                       X_INPUT_CAPABILITIES* out_caps) {
   SCOPE_profile_cpu_f("hid");

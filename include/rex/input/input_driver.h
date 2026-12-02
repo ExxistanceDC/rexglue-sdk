@@ -12,9 +12,11 @@
 
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include <rex/input/device.h>
+#include <rex/input/dualsense.h>
 #include <rex/input/input.h>
 #include <rex/kernel.h>
 #include <rex/ui/window.h>
@@ -26,6 +28,16 @@ class Window;
 namespace rex::input {
 
 class InputSystem;
+
+/// What an app asks a pad to show besides the guest's rumble: a DualSense's trigger effects and
+/// light bar. The default is the pad as the driver leaves it: free triggers, and the light bar in
+/// the colour of the device's player number (with the player lights below the touchpad to match).
+struct PadEffects {
+  dualsense::TriggerEffect left_trigger = dualsense::Off();
+  dualsense::TriggerEffect right_trigger = dualsense::Off();
+  std::optional<dualsense::Rgb> light_bar;  // empty: the player number's colour
+  bool operator==(const PadEffects&) const = default;
+};
 
 class InputDriver {
  public:
@@ -43,6 +55,11 @@ class InputDriver {
   virtual X_RESULT SetDeviceVibration(DeviceId id, X_INPUT_VIBRATION* vibration) = 0;
   virtual X_RESULT GetDeviceKeystroke(DeviceId id, uint32_t flags,
                                       X_INPUT_KEYSTROKE* out_keystroke) = 0;
+  /// Shows `effects` on the device. X_ERROR_FUNCTION_FAILED where the device has no such
+  /// output (anything but a DualSense the driver reaches directly).
+  virtual X_RESULT SetDevicePadEffects(DeviceId /*id*/, const PadEffects& /*effects*/) {
+    return X_ERROR_FUNCTION_FAILED;
+  }
 
   virtual void OnWindowAvailable(rex::ui::Window* /*window*/) {}
 

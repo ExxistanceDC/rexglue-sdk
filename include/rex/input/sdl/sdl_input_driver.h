@@ -41,6 +41,7 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener 
   X_RESULT SetDeviceVibration(DeviceId id, X_INPUT_VIBRATION* vibration) override;
   X_RESULT GetDeviceKeystroke(DeviceId id, uint32_t flags,
                               X_INPUT_KEYSTROKE* out_keystroke) override;
+  X_RESULT SetDevicePadEffects(DeviceId id, const PadEffects& effects) override;
   void OnWindowAvailable(rex::ui::Window* window) override;
 
  private:
@@ -67,6 +68,21 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener 
     DeviceId id;
     // Per pad rather than per guest user, so it survives reassignment.
     KeystrokeState keystroke;
+
+    // A DualSense (SDL's PS5 type, driven by SDL itself): its player lights and colour are set by
+    // this driver, and it takes pad effects. Cleared when SDL refuses an effects state.
+    bool dualsense = false;
+    bool improved_rumble = false;  // firmware 2.24 or later, or an Edge (as SDL decides)
+    int player = 0;                // connection order: the colour and lights shown
+    PadEffects effects;            // what the app asks for
+    PadEffects shown;              // what was last sent (with shown_player)
+    int shown_player = -1;         // -1: nothing sent yet
+    bool triggers_used = false;    // an effect other than Off was ever sent
+    bool triggers_held = false;    // Off sent while the window is inactive
+    uint64_t lights_ms = 0;        // when the lights were last sent
+    uint32_t focus_seen = 0;       // focus_count_ when they were
+    uint8_t rumble_low = 0, rumble_high = 0;  // the guest's rumble, as SDL holds it
+    uint64_t rumble_ms = 0;
   };
 
   // WindowListener
@@ -90,12 +106,20 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener 
   bool TestSDLVersion() const;
   void UpdateXCapabilities(ControllerState& state);
   void QueueControllerUpdate();
+  // A DualSense's lights and / or triggers sent as `state` asks (its effects, or Off triggers
+  // while held); false when SDL refused.
+  bool SendDualSenseLocked(ControllerState& state, bool lights, bool triggers);
+  // Lights again every few seconds while the window is active, and at once after it gains focus:
+  // another program holding the pad (Steam lights it for its own numbering) cannot leave the
+  // wrong player showing. Triggers held at Off while the window is inactive.
+  void MaintainDualSenseLocked(ControllerState& state, bool is_active);
 
   rex::ui::Window* attached_window_ = nullptr;
   bool sdl_events_initialized_;
   bool SDL_Gamepad_initialized_;
   std::atomic<int> sdl_events_unflushed_;
   std::atomic<bool> sdl_pumpevents_queued_;
+  std::atomic<uint32_t> focus_count_{0};  // times the window gained focus
   // Appended in connection order, never re-sorted, and unbounded: the
   // assignment decides how many the guest sees.
   std::vector<ControllerState> controllers_;

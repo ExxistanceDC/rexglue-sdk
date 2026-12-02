@@ -33,6 +33,15 @@ namespace {
 // SDL clamps to SDL_MAX_RUMBLE_DURATION_MS, which is not a public constant.
 constexpr uint32_t kRumbleDurationMs = 0xFFFF;
 
+// A DualSense's lights are sent again this often while the window is active (another program
+// holding the pad may have lit it for its own numbering), and the guest's rumble is mirrored into
+// our effects states only while younger than SDL's own rumble expiry.
+constexpr uint64_t kLightsRefreshMs = 2000;
+constexpr uint64_t kRumbleMirrorMs = 60000;
+constexpr uint16_t kVendorSony = 0x054C;
+constexpr uint16_t kVendorValve = 0x28DE;     // Steam's virtual pads
+constexpr uint16_t kProductDualSenseEdge = 0x0DF2;
+
 const char* JoystickTypeName(SDL_JoystickType t) {
   switch (t) {
     case SDL_JOYSTICK_TYPE_UNKNOWN:
@@ -276,10 +285,31 @@ void SDLInputDriver::OnClosing(rex::ui::UIEvent&) {
       attached_window_->app_context().CallInUIThreadSynchronous(
           [this]() { attached_window_->app_context().ExecutePendingFunctionsFromUIThread(); });
     }
-    for (auto& controller : controllers_) {
-      SDL_CloseGamepad(controller.sdl);
+    {
+      // No trigger resistance or shift light left on a DualSense after the game: free triggers
+      // and the player's colour, given SDL's rumble thread a moment to send them before closing.
+      auto guard = DrainAndLock();
+      bool sent = false;
+      for (auto& controller : controllers_) {
+        if (!controller.dualsense || controller.shown_player < 0) {
+          continue;
+        }
+        if (controller.effects == PadEffects{} && controller.shown == PadEffects{} &&
+            !controller.triggers_used) {
+          continue;
+        }
+        controller.effects = PadEffects{};
+        controller.triggers_held = false;
+        sent |= SendDualSenseLocked(controller, true, true);
+      }
+      if (sent) {
+        SDL_Delay(50);
+      }
+      for (auto& controller : controllers_) {
+        SDL_CloseGamepad(controller.sdl);
+      }
+      controllers_.clear();
     }
-    controllers_.clear();
     if (SDL_Gamepad_initialized_) {
       SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
       SDL_Gamepad_initialized_ = false;
@@ -294,7 +324,9 @@ void SDLInputDriver::OnClosing(rex::ui::UIEvent&) {
 
 void SDLInputDriver::OnLostFocus(rex::ui::UISetupEvent&) {}
 
-void SDLInputDriver::OnGotFocus(rex::ui::UISetupEvent&) {}
+void SDLInputDriver::OnGotFocus(rex::ui::UISetupEvent&) {
+  focus_count_.fetch_add(1, std::memory_order_relaxed);
+}
 
 void SDLInputDriver::EnumerateDevices(std::vector<DeviceInfo>& out) {
   // Polling can start before the window exists and the subsystems are up.
@@ -362,6 +394,9 @@ X_RESULT SDLInputDriver::GetDeviceState(DeviceId id, X_INPUT_STATE* out_state) {
   if (!controller) {
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
+  if (controller->dualsense) {
+    MaintainDualSenseLocked(*controller, is_active);
+  }
 
   // Make sure packet_number is only incremented by 1, even if there have been
   // multiple updates between GetState calls. Also track `is_active` to
@@ -392,6 +427,11 @@ X_RESULT SDLInputDriver::SetDeviceVibration(DeviceId id, X_INPUT_VIBRATION* vibr
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
 
+  // What SDL will hold (it keeps the high byte), for our DualSense effects states to carry.
+  controller->rumble_low = static_cast<uint8_t>(vibration->left_motor_speed >> 8);
+  controller->rumble_high = static_cast<uint8_t>(vibration->right_motor_speed >> 8);
+  controller->rumble_ms = SDL_GetTicks();
+
   // XInput vibration holds until the guest changes it, but SDL rumble expires,
   // and a zero duration expires on the next SDL_UpdateJoysticks. Arm it for
   // SDL's maximum instead; each call cancels the previous effect anyway.
@@ -399,6 +439,96 @@ X_RESULT SDLInputDriver::SetDeviceVibration(DeviceId id, X_INPUT_VIBRATION* vibr
                            vibration->right_motor_speed, kRumbleDurationMs)
              ? X_ERROR_SUCCESS
              : X_ERROR_FUNCTION_FAILED;
+}
+
+X_RESULT SDLInputDriver::SetDevicePadEffects(DeviceId id, const PadEffects& effects) {
+  if (!sdl_events_initialized_ || !SDL_Gamepad_initialized_) {
+    return X_ERROR_DEVICE_NOT_CONNECTED;
+  }
+  auto guard = DrainAndLock();
+  auto controller = FindController(id);
+  if (!controller) {
+    return X_ERROR_DEVICE_NOT_CONNECTED;
+  }
+  if (!controller->dualsense) {
+    return X_ERROR_FUNCTION_FAILED;
+  }
+  controller->effects = effects;
+  const bool lights = effects.light_bar != controller->shown.light_bar;
+  const bool triggers = !controller->triggers_held &&
+                        (effects.left_trigger != controller->shown.left_trigger ||
+                         effects.right_trigger != controller->shown.right_trigger);
+  if ((lights || triggers) && !SendDualSenseLocked(*controller, lights, triggers)) {
+    return X_ERROR_FUNCTION_FAILED;
+  }
+  return X_ERROR_SUCCESS;
+}
+
+bool SDLInputDriver::SendDualSenseLocked(ControllerState& state, bool lights, bool triggers) {
+  if (!state.dualsense || (!lights && !triggers)) {
+    return false;
+  }
+  dualsense::EffectsRequest request;
+  const uint64_t now = SDL_GetTicks();
+  if (now - state.rumble_ms < kRumbleMirrorMs) {
+    request.rumble_low = state.rumble_low;
+    request.rumble_high = state.rumble_high;
+  }
+  request.improved_rumble = state.improved_rumble;
+  const dualsense::TriggerEffect off = dualsense::Off();
+  if (triggers) {
+    request.left_trigger = state.triggers_held ? off : state.effects.left_trigger;
+    request.right_trigger = state.triggers_held ? off : state.effects.right_trigger;
+  }
+  if (lights) {
+    request.light_bar = state.effects.light_bar.value_or(dualsense::PlayerColour(state.player));
+    request.player_lights = dualsense::PlayerLights(state.player);
+  }
+  const dualsense::EffectsState bytes = dualsense::BuildEffectsState(request);
+  if (!SDL_SendGamepadEffect(state.sdl, bytes.data(), static_cast<int>(bytes.size()))) {
+    // Not a pad SDL drives itself (another backend, a virtual pad): no effects for it.
+    REXLOG_WARN("SDL DualSense: effects not taken ({}); left as they are.", SDL_GetError());
+    state.dualsense = false;
+    return false;
+  }
+  if (triggers) {
+    state.shown.left_trigger = *request.left_trigger;
+    state.shown.right_trigger = *request.right_trigger;
+    state.triggers_used |= *request.left_trigger != off || *request.right_trigger != off;
+  }
+  if (lights) {
+    state.shown.light_bar = state.effects.light_bar;
+    state.shown_player = state.player;
+    state.lights_ms = now;
+  }
+  if (state.shown_player < 0) {
+    state.shown_player = state.player;
+  }
+  return true;
+}
+
+void SDLInputDriver::MaintainDualSenseLocked(ControllerState& state, bool is_active) {
+  // While the window is inactive the guest reads an untouched pad; the triggers go free with it
+  // (the player may be using the pad elsewhere) and come back with the window.
+  if (!is_active != state.triggers_held) {
+    state.triggers_held = !is_active;
+    const bool differs = state.triggers_held
+                             ? state.shown.left_trigger != dualsense::Off() ||
+                                   state.shown.right_trigger != dualsense::Off()
+                             : state.shown.left_trigger != state.effects.left_trigger ||
+                                   state.shown.right_trigger != state.effects.right_trigger;
+    if (differs) {
+      SendDualSenseLocked(state, false, true);
+    }
+  }
+  if (!is_active || !state.dualsense) {
+    return;
+  }
+  const uint32_t focus = focus_count_.load(std::memory_order_relaxed);
+  if (focus != state.focus_seen || SDL_GetTicks() - state.lights_ms >= kLightsRefreshMs) {
+    state.focus_seen = focus;
+    SendDualSenseLocked(state, true, false);
+  }
 }
 
 X_RESULT SDLInputDriver::GetDeviceKeystroke(DeviceId id, uint32_t flags,
@@ -658,6 +788,26 @@ void SDLInputDriver::OnControllerDeviceAddedLocked(const SDL_Event& event) {
 
   REXLOG_INFO("SDL OnControllerDeviceAdded: connection order {}, device {}.", ordinal,
               static_cast<uint64_t>(state.id));
+
+  // A DualSense shows its player number in its light bar and lights. SDL sets them from the player
+  // index only when that changes or when it first switches a Bluetooth pad to its full reports, so
+  // a colour another program gave the pad stayed: Steam, running beside the game, numbers pads its
+  // own way and lights them for it (its log had the DualSense as its controller 2, after an Xbox
+  // pad, and the pad showed red). Set here, with the triggers freed in case a program left an
+  // effect on them, and kept (MaintainDualSenseLocked).
+  ControllerState& added = controllers_.back();
+  const uint16_t vendor = SDL_GetGamepadVendor(controller);
+  if (SDL_GetGamepadType(controller) == SDL_GAMEPAD_TYPE_PS5 && vendor != kVendorValve) {
+    const uint16_t firmware = SDL_GetGamepadFirmwareVersion(controller);
+    added.dualsense = true;
+    added.player = ordinal;
+    added.improved_rumble = vendor == kVendorSony &&
+                            (SDL_GetGamepadProduct(controller) == kProductDualSenseEdge ||
+                             firmware == 0 || firmware >= 0x0224);
+    if (SendDualSenseLocked(added, true, true)) {
+      REXLOG_INFO("SDL DualSense: player {} lights set (firmware 0x{:04X}).", ordinal + 1, firmware);
+    }
+  }
   const char* mapping = SDL_GetGamepadMapping(controller);
   REXLOG_INFO("SDL Controller {}: {}", ordinal, mapping ? mapping : "<none>");
 }
@@ -684,6 +834,11 @@ void SDLInputDriver::OnControllerDeviceRemovedLocked(const SDL_Event& event) {
   // each device's ordinal.
   for (size_t i = 0; i < controllers_.size(); i++) {
     SDL_SetGamepadPlayerIndex(controllers_[i].sdl, static_cast<int>(i));
+    ControllerState& remaining = controllers_[i];
+    if (remaining.dualsense && remaining.player != static_cast<int>(i)) {
+      remaining.player = static_cast<int>(i);
+      SendDualSenseLocked(remaining, true, false);
+    }
   }
   REXLOG_INFO("SDL OnControllerDeviceRemoved: {} device(s) remain.", controllers_.size());
 }

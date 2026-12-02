@@ -84,6 +84,11 @@ class InputSystem : public system::IInputSystem {
   /// the one the last query saw; it does not enumerate the drivers again.
   bool ActiveDevice(uint32_t user_index, DeviceInfo* out_info);
 
+  /// A DualSense's trigger effects and light bar (PadEffects); default-constructed effects put the
+  /// pad back as the driver leaves it. X_ERROR_FUNCTION_FAILED for a device without them,
+  /// X_ERROR_DEVICE_NOT_CONNECTED for one the last query did not see.
+  X_RESULT SetPadEffects(DeviceId id, const PadEffects& effects);
+
  private:
   using JoystickValue = std::pair<uint16_t, uint16_t>;
   /// Re-enumerates every driver and notifies the assignment when the set
