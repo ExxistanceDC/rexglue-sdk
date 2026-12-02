@@ -10,6 +10,16 @@ install(TARGETS ${REXGLUE_INSTALL_TARGETS}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 
+# The runtime DLLs' program databases next to them, where a profiler or debugger of the app looks
+# for them (a consumer copies them beside its executable with the DLLs). Only where the linker
+# writes one: a build without debug information has none to install.
+if(WIN32 AND (MSVC OR CMAKE_CXX_SIMULATE_ID STREQUAL "MSVC"))
+    install(FILES $<TARGET_PDB_FILE:rexruntime> $<TARGET_PDB_FILE:rexgpu-xenos>
+        DESTINATION ${CMAKE_INSTALL_BINDIR}
+        OPTIONAL
+    )
+endif()
+
 # A Debug codegen tool runs an order of magnitude slower, so only Release ships.
 install(TARGETS rexglue
     EXPORT rexglueTargets
