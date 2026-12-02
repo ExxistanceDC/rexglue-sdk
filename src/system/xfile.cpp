@@ -159,6 +159,12 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address, uint32_t buffer_leng
           if (buffer_physical_heap) {
             memory()->ProvidePhysicalMemory(
                 buffer_physical_heap->GetPhysicalAddress(buffer_guest_address), buffer_length);
+            // The write callbacks before the read as well as after it: like a guest write's fault, the
+            // first call comes while the buffer still holds its old bytes, so a watcher that keeps them
+            // (copy-on-write) keeps the right ones.
+            buffer_physical_heap->TriggerCallbacks(
+                rex::thread::global_critical_region::AcquireDirect(), buffer_guest_address,
+                buffer_length, true, true);
           }
           result = file_->ReadSync(
               std::span<uint8_t>(
