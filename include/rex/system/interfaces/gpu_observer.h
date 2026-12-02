@@ -109,6 +109,9 @@ struct GpuSwapSource {
   uint32_t width = 0, height = 0;
   // xenos::TextureFormat of the guest frontbuffer: which gamma ramp the backend applies.
   uint32_t guest_format = 0;
+  // The shape the frame is shown at (only the ratio matters), e.g. wider than the guest video
+  // mode for an anamorphic ultrawide frame; 0 = the guest video mode's.
+  uint32_t display_width = 0, display_height = 0;
 };
 
 // Receives, in command-stream order, what a GPU plugin's command processor executes: for tools and

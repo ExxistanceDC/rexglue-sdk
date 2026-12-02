@@ -1924,7 +1924,9 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
   ID3D12Resource* swap_texture_resource = nullptr;
   // An observer rendering the frame itself on this device (a native renderer) may supply it.
   system::GpuSwapSource observer_source;
+  bool from_observer = false;
   if (GetObserverSwapSource(observer_source)) {
+    from_observer = true;
     swap_texture_resource = static_cast<ID3D12Resource*>(observer_source.resource);
     swap_texture_srv_desc = {};
     swap_texture_srv_desc.Format = DXGI_FORMAT(observer_source.srv_format);
@@ -2004,6 +2006,10 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
   kernel::xboxkrnl::VdQueryVideoMode(&video_mode);
   uint32_t display_width = std::max(uint32_t(1), uint32_t(video_mode.display_width));
   uint32_t display_height = std::max(uint32_t(1), uint32_t(video_mode.display_height));
+  if (from_observer && observer_source.display_width && observer_source.display_height) {
+    display_width = observer_source.display_width;
+    display_height = observer_source.display_height;
+  }
 
   presenter->RefreshGuestOutput(
       guest_output_width, guest_output_height, display_width, display_height,
