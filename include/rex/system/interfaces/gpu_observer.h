@@ -206,6 +206,15 @@ class IGpuObserver {
     (void)source;
     return false;
   }
+
+  // The command processor is about to wait: `reason` kWaitRegMem - a WAIT_REG_MEM whose value is
+  // not there yet (it sleeps until the guest writes it, e.g. a stream's wait for the vblank);
+  // kRingEmpty - it has executed everything the guest has written so far. An observer that records
+  // GPU work may hand what it holds to the GPU here, so that the GPU works while this thread waits
+  // (the Xbox 360's GPU has executed every packet before a wait when it reaches it). Called on the
+  // command processor's thread, once per wait, before it sleeps.
+  enum class WaitReason : uint32_t { kWaitRegMem = 0, kRingEmpty = 1 };
+  virtual void OnCommandProcessorWait(WaitReason reason) { (void)reason; }
 };
 
 }  // namespace rex::system

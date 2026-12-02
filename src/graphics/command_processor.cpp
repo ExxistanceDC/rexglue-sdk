@@ -238,6 +238,9 @@ void CommandProcessor::WorkerThreadMain() {
       // We've run out of commands to execute.
       // We spin here waiting for new ones, as the overhead of waiting on our
       // event is too high.
+      NotifyObservers([](system::IGpuObserver& o) {
+        o.OnCommandProcessorWait(system::IGpuObserver::WaitReason::kRingEmpty);
+      });
       PrepareForWait();
       uint32_t loop_count = 0;
       do {
@@ -1325,6 +1328,7 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
   const auto wait_start = log_waits ? std::chrono::steady_clock::now()
                                     : std::chrono::steady_clock::time_point{};
   uint32_t sleeps = 0;
+  bool observers_told = false;
 
   bool matched = false;
   do {
@@ -1370,6 +1374,13 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
     if (!matched) {
       // Wait.
       if (wait >= 0x100) {
+        if (!observers_told) {
+          // Once per wait: observers may hand their recorded work to the GPU first.
+          observers_told = true;
+          NotifyObservers([](system::IGpuObserver& o) {
+            o.OnCommandProcessorWait(system::IGpuObserver::WaitReason::kWaitRegMem);
+          });
+        }
         PrepareForWait();
         if (!REXCVAR_GET(vsync)) {
           // User wants it fast and dangerous.
