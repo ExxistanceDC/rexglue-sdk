@@ -27,6 +27,7 @@ namespace vulkan {
 
 // Generated with `xb buildshaders`.
 namespace shaders {
+#include "../shaders/vulkan_spirv/immediate_hdr10_ps.h"
 #include "../shaders/vulkan_spirv/immediate_ps.h"
 #include "../shaders/vulkan_spirv/immediate_vs.h"
 }  // namespace shaders
@@ -141,10 +142,15 @@ bool VulkanImmediateDrawer::Initialize() {
   vertex_buffer_pool_ = std::make_unique<VulkanUploadBufferPool>(
       vulkan_device_, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
 
-  VkPushConstantRange push_constant_ranges[1];
+  // The vertex shader's coordinate space, and the HDR10 fragment shader's UI white after it.
+  static_assert(offsetof(PushConstants, fragment) == 8);
+  VkPushConstantRange push_constant_ranges[2];
   push_constant_ranges[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
   push_constant_ranges[0].offset = offsetof(PushConstants, vertex);
   push_constant_ranges[0].size = sizeof(PushConstants::Vertex);
+  push_constant_ranges[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+  push_constant_ranges[1].offset = offsetof(PushConstants, fragment);
+  push_constant_ranges[1].size = sizeof(PushConstants::Fragment);
   VkPipelineLayoutCreateInfo pipeline_layout_create_info;
   pipeline_layout_create_info.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
   pipeline_layout_create_info.pNext = nullptr;
@@ -253,6 +259,13 @@ void VulkanImmediateDrawer::Begin(UIDrawContext& ui_draw_context, float coordina
   dfn.vkCmdPushConstants(draw_command_buffer, pipeline_layout_, VK_SHADER_STAGE_VERTEX_BIT,
                          offsetof(PushConstants, vertex), sizeof(PushConstants::Vertex),
                          &push_constants_vertex);
+  if (vulkan_ui_draw_context.hdr10()) {
+    PushConstants::Fragment push_constants_fragment;
+    push_constants_fragment.hdr10_white = vulkan_ui_draw_context.hdr10_white_nits() / 10000.0f;
+    dfn.vkCmdPushConstants(draw_command_buffer, pipeline_layout_, VK_SHADER_STAGE_FRAGMENT_BIT,
+                           offsetof(PushConstants, fragment), sizeof(PushConstants::Fragment),
+                           &push_constants_fragment);
+  }
   current_scissor_.offset.x = 0;
   current_scissor_.offset.y = 0;
   current_scissor_.extent.width = 0;
@@ -524,8 +537,9 @@ bool VulkanImmediateDrawer::EnsurePipelinesCreatedForCurrentRenderPass() {
   const VulkanUIDrawContext& vulkan_ui_draw_context =
       *static_cast<const VulkanUIDrawContext*>(ui_draw_context());
   VkFormat render_pass_format = vulkan_ui_draw_context.render_pass_format();
+  const bool hdr10 = vulkan_ui_draw_context.hdr10();
 
-  if (render_pass_format == pipeline_framebuffer_format_) {
+  if (render_pass_format == pipeline_framebuffer_format_ && hdr10 == pipeline_hdr10_) {
     // Either created, or failed to create once (don't try to create every
     // frame).
     return pipeline_triangle_ != VK_NULL_HANDLE && pipeline_line_ != VK_NULL_HANDLE;
@@ -547,6 +561,7 @@ bool VulkanImmediateDrawer::EnsurePipelinesCreatedForCurrentRenderPass() {
   util::DestroyAndNullHandle(dfn.vkDestroyPipeline, device, pipeline_triangle_);
   // If creation fails now, don't try to create every frame.
   pipeline_framebuffer_format_ = render_pass_format;
+  pipeline_hdr10_ = hdr10;
 
   // Triangle pipeline.
 
@@ -562,8 +577,12 @@ bool VulkanImmediateDrawer::EnsurePipelinesCreatedForCurrentRenderPass() {
   stages[0].pName = "main";
   stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
   stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-  stages[1].module = util::CreateShaderModule(vulkan_device_, shaders::immediate_ps,
-                                              sizeof(shaders::immediate_ps));
+  // Into an HDR10 swapchain: the PQ-encoding fragment shader.
+  stages[1].module =
+      hdr10 ? util::CreateShaderModule(vulkan_device_, shaders::immediate_hdr10_ps,
+                                       sizeof(shaders::immediate_hdr10_ps))
+            : util::CreateShaderModule(vulkan_device_, shaders::immediate_ps,
+                                       sizeof(shaders::immediate_ps));
   if (stages[1].module == VK_NULL_HANDLE) {
     REXLOG_ERROR("VulkanImmediateDrawer: Failed to create the fragment shader module");
     dfn.vkDestroyShaderModule(device, stages[0].module, nullptr);

@@ -50,6 +50,10 @@ class VulkanImmediateDrawer : public ImmediateDrawer {
     struct Vertex {
       float coordinate_space_size_inv[2];
     } vertex;
+    // Into an HDR10 swapchain (VulkanUIDrawContext::hdr10): the UI's white, nits / 10000.
+    struct Fragment {
+      float hdr10_white;
+    } fragment;
   };
 
   class VulkanImmediateTexture : public ImmediateTexture {
@@ -144,6 +148,8 @@ class VulkanImmediateDrawer : public ImmediateDrawer {
   VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
 
   VkFormat pipeline_framebuffer_format_ = VK_FORMAT_UNDEFINED;
+  // The pipelines write an HDR10 swapchain (the PQ-encoding fragment shader).
+  bool pipeline_hdr10_ = false;
   VkPipeline pipeline_triangle_ = VK_NULL_HANDLE;
   VkPipeline pipeline_line_ = VK_NULL_HANDLE;
 

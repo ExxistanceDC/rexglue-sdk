@@ -209,6 +209,9 @@ class VulkanDevice {
     // And unless FM4_VULKAN_WRAP_PS asks for another form than 1 (the host renderer's wrap in its pixel
     // shaders reads per-vertex inputs).
     bool ext_KHR_fragment_shader_barycentric = false;  // #323
+    // With a swapchain, where the device (or a WSI layer, such as gamescope's) has it: the HDR10
+    // swapchain's mastering and content light levels (vkSetHdrMetadataEXT, optional).
+    bool ext_EXT_hdr_metadata = false;  // #106
   };
 
   const Extensions& extensions() const { return extensions_; }
@@ -232,6 +235,8 @@ class VulkanDevice {
 #include <rex/ui/vulkan/functions/device_1_3_khr_dynamic_rendering.inc>
 #undef XE_UI_VULKAN_FUNCTION_PROMOTED
 #undef XE_UI_VULKAN_FUNCTION
+    // VK_EXT_hdr_metadata (#106): null without the extension.
+    PFN_vkSetHdrMetadataEXT vkSetHdrMetadataEXT = nullptr;
   };
 
   const Functions& functions() const { return functions_; }

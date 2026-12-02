@@ -207,6 +207,8 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   if (with_swapchain) {
     // #2.
     XE_UI_VULKAN_STRUCT_EXTENSION(KHR_swapchain)
+    // #106. HDR10 swapchains' metadata, where offered.
+    XE_UI_VULKAN_STRUCT_EXTENSION(EXT_hdr_metadata)
   }
 
   bool ext_1_2_KHR_sampler_mirror_clamp_to_edge = false;
@@ -908,6 +910,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 #undef XE_UI_VULKAN_FUNCTION_PROMOTED
 
 #undef XE_UI_VULKAN_FUNCTION
+
+  // Optional: without it the HDR10 swapchain goes without metadata.
+  if (device->extensions_.ext_EXT_hdr_metadata) {
+    dfn.vkSetHdrMetadataEXT =
+        PFN_vkSetHdrMetadataEXT(ifn.vkGetDeviceProcAddr(device->device_, "vkSetHdrMetadataEXT"));
+  }
 
   if (!functions_loaded) {
     REXLOG_ERROR("Failed to get all Vulkan device function pointers for '{}'",

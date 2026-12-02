@@ -407,6 +407,19 @@ class Presenter {
   // nits: SDR UI colours are shown at this level (any thread; default 203, ITU-R BT.2408's).
   void SetHdr10UiWhiteNits(float nits) { hdr10_ui_white_nits_.store(nits, std::memory_order_relaxed); }
   float hdr10_ui_white_nits() const { return hdr10_ui_white_nits_.load(std::memory_order_relaxed); }
+  // On an HDR10 swap chain, the content's light levels for the display's HDR metadata, in nits: the
+  // brightest pixel (MaxCLL, also the mastering display's peak) and the brightest frame average
+  // (MaxFALL). 0: no metadata. Any thread; the Vulkan presenter passes them on
+  // (VK_EXT_hdr_metadata, where the device has it).
+  void SetHdr10ContentNits(float max_nits, float frame_average_nits) {
+    hdr10_content_max_nits_.store(max_nits, std::memory_order_relaxed);
+    hdr10_content_average_nits_.store(frame_average_nits, std::memory_order_relaxed);
+  }
+  // Whether the surface offers an HDR10 swap chain (BT.2020 PQ in a 10-bit format), as the last
+  // swap chain made for it found: kUnknown before one is made, or where the presenter does not tell
+  // (Direct3D 12). Any thread.
+  enum class SurfaceHdr10 { kUnknown, kNo, kYes };
+  SurfaceHdr10 surface_hdr10() const { return surface_hdr10_.load(std::memory_order_relaxed); }
 
  protected:
   enum class PaintResult {
@@ -986,6 +999,15 @@ class Presenter {
   // surface with it), and the swap chain's (set by the implementation).
   std::atomic<bool> hdr10_wanted_{false};
   std::atomic<bool> swap_chain_hdr10_{false};
+  // SetHdr10ContentNits, surface_hdr10.
+  std::atomic<float> hdr10_content_max_nits_{0.0f};
+  std::atomic<float> hdr10_content_average_nits_{0.0f};
+  std::atomic<SurfaceHdr10> surface_hdr10_{SurfaceHdr10::kUnknown};
+  // Whether a mailbox's image, as its refresher left it, is an HDR10 signal
+  // (SetGuestOutputHdr10FromRefresher).
+  bool GuestOutputIsHdr10(uint32_t mailbox_index) const {
+    return guest_output_properties_[mailbox_index].hdr10;
+  }
 
  private:
   // Their times: present n at [n % kPresentTimeHistory] (PresentTimesAfter).

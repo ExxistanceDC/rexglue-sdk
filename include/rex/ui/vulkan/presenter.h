@@ -12,6 +12,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -35,19 +37,26 @@ class VulkanUIDrawContext final : public UIDrawContext {
   VulkanUIDrawContext(Presenter& presenter, uint32_t render_target_width,
                       uint32_t render_target_height, VkCommandBuffer draw_command_buffer,
                       uint64_t submission_index_current, uint64_t submission_index_completed,
-                      VkRenderPass render_pass, VkFormat render_pass_format)
+                      VkRenderPass render_pass, VkFormat render_pass_format, bool hdr10 = false,
+                      float hdr10_white_nits = 203.0f)
       : UIDrawContext(presenter, render_target_width, render_target_height),
         draw_command_buffer_(draw_command_buffer),
         submission_index_current_(submission_index_current),
         submission_index_completed_(submission_index_completed),
         render_pass_(render_pass),
-        render_pass_format_(render_pass_format) {}
+        render_pass_format_(render_pass_format),
+        hdr10_(hdr10),
+        hdr10_white_nits_(hdr10_white_nits) {}
 
   VkCommandBuffer draw_command_buffer() const { return draw_command_buffer_; }
   uint64_t submission_index_current() const { return submission_index_current_; }
   uint64_t submission_index_completed() const { return submission_index_completed_; }
   VkRenderPass render_pass() const { return render_pass_; }
   VkFormat render_pass_format() const { return render_pass_format_; }
+  // The render target is an HDR10 swapchain image (BT.2020 PQ): UI colours are drawn at
+  // hdr10_white_nits.
+  bool hdr10() const { return hdr10_; }
+  float hdr10_white_nits() const { return hdr10_white_nits_; }
 
  private:
   VkCommandBuffer draw_command_buffer_;
@@ -56,6 +65,8 @@ class VulkanUIDrawContext final : public UIDrawContext {
   // Has 1 subpass with a single render_pass_format_ attachment.
   VkRenderPass render_pass_;
   VkFormat render_pass_format_;
+  bool hdr10_;
+  float hdr10_white_nits_;
 };
 
 class VulkanPresenter final : public Presenter {
@@ -359,7 +370,8 @@ class VulkanPresenter final : public Presenter {
         const VulkanDevice* vulkan_device, VkSurfaceKHR surface, uint32_t width, uint32_t height,
         VkSwapchainKHR old_swapchain, uint32_t& present_queue_family_out,
         VkFormat& image_format_out, VkExtent2D& image_extent_out, bool& is_fifo_out,
-        bool& ui_surface_unusable_out, bool vsync);
+        bool& ui_surface_unusable_out, bool vsync, bool hdr10, bool& hdr10_out,
+        bool& surface_offers_hdr10_out);
 
     // Destroys the swapchain and its derivatives, nulls `swapchain` and returns
     // the original swapchain object, if it existed, for use as oldSwapchain if
@@ -422,6 +434,12 @@ class VulkanPresenter final : public Presenter {
     bool swapchain_is_fifo = false;
     // The present vsync setting the swapchain was made for (a change makes it again).
     bool swapchain_vsync = false;
+    // HDR10 (Presenter::SetGuestOutputHdr10FromRefresher): the swapchain is in a 10-bit format in
+    // VK_COLOR_SPACE_HDR10_ST2084_EXT; and whether its surface offered that when it was made.
+    bool swapchain_hdr10 = false;
+    bool surface_offers_hdr10 = false;
+    // The HDR metadata last given to the HDR10 swapchain (MaxCLL, MaxFALL; 0: none yet).
+    float swapchain_hdr10_metadata[2] = {};
     std::vector<VkImage> swapchain_images;
     std::vector<SwapchainFramebuffer> swapchain_framebuffers;
   };
@@ -478,6 +496,26 @@ class VulkanPresenter final : public Presenter {
   uint64_t guest_output_image_next_version_ = 0;
   std::array<GuestOutputImageInstance, kGuestOutputMailboxSize> guest_output_images_;
   VulkanSubmissionTracker guest_output_image_refresher_submission_tracker_;
+
+  // HDR10 (Presenter::SetGuestOutputHdr10FromRefresher): whether the last image refreshed is an HDR10
+  // signal - painting reconnects with the swapchain in its mode first (one frame is not shown at the
+  // switch). Any thread.
+  std::atomic<bool> guest_output_hdr10_refreshed_{false};
+  // A swapchain could not be made in HDR10 although the surface offered it: SDR for a few seconds
+  // before it is tried again. Any thread.
+  std::atomic<int64_t> hdr10_failed_at_{0};  // steady_clock ticks, 0: never
+  void NoteHdr10Failure() {
+    hdr10_failed_at_.store(std::chrono::steady_clock::now().time_since_epoch().count(),
+                           std::memory_order_relaxed);
+  }
+  bool Hdr10RecentlyFailed() const {
+    const int64_t at = hdr10_failed_at_.load(std::memory_order_relaxed);
+    return at && std::chrono::steady_clock::now().time_since_epoch() -
+                         std::chrono::steady_clock::duration(at) <
+                     std::chrono::seconds(5);
+  }
+  // The HDR10 swapchain's metadata (VK_EXT_hdr_metadata) from SetHdr10ContentNits, when it changed.
+  void UpdateSwapchainHdrMetadata();
 
   // UI submission tracker with the submission index that can be given to UI
   // drawers (accessible from the UI thread only, at any time).

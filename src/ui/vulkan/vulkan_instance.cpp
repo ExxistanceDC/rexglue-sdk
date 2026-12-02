@@ -140,6 +140,10 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
   if (with_surface) {
     // #1.
     requested_extensions.emplace("VK_KHR_surface", &vulkan_instance->extensions_.ext_KHR_surface);
+    // #105. The HDR10 (BT.2020 PQ) colour space for an observer's HDR10 frames
+    // (Presenter::SetGuestOutputHdr10FromRefresher).
+    requested_extensions.emplace("VK_EXT_swapchain_colorspace",
+                                 &vulkan_instance->extensions_.ext_EXT_swapchain_colorspace);
 #ifdef VK_USE_PLATFORM_XCB_KHR
     // #6.
     requested_extensions.emplace("VK_KHR_xcb_surface",

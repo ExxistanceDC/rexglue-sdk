@@ -16,8 +16,11 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
+
+#include <fmt/format.h>
 
 #include <rex/assert.h>
 #include <rex/cvar.h>
@@ -761,6 +764,12 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_su
   const VkDevice device = vulkan_device_->device();
 
   VkFormat new_swapchain_format;
+  // HDR10 (SetGuestOutputHdr10FromRefresher): the mode the guest output asks for, unless a
+  // swapchain could not be made in it a moment ago; what the new swapchain is, and whether its
+  // surface offers HDR10.
+  const bool hdr10_wanted = hdr10_wanted_.load(std::memory_order_relaxed) && !Hdr10RecentlyFailed();
+  bool new_swapchain_hdr10 = false;
+  bool surface_offers_hdr10 = false;
 
   // ConnectOrReconnectToSurfaceFromUIThread may be called only for the
   // ui::Surface of the current swapchain or when the old swapchain and
@@ -778,7 +787,7 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_su
         vulkan_device_, paint_context_.vulkan_surface, new_surface_width, new_surface_height,
         old_swapchain, paint_context_.present_queue_family, new_swapchain_format,
         paint_context_.swapchain_extent, paint_context_.swapchain_is_fifo, surface_unusable,
-        paint_context_.swapchain_vsync);
+        paint_context_.swapchain_vsync, hdr10_wanted, new_swapchain_hdr10, surface_offers_hdr10);
     // Destroy the old swapchain that may be retired now.
     if (old_swapchain != VK_NULL_HANDLE) {
       dfn.vkDestroySwapchainKHR(device, old_swapchain, nullptr);
@@ -884,7 +893,7 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_su
         vulkan_device_, paint_context_.vulkan_surface, new_surface_width, new_surface_height,
         VK_NULL_HANDLE, paint_context_.present_queue_family, new_swapchain_format,
         paint_context_.swapchain_extent, paint_context_.swapchain_is_fifo, surface_unusable,
-        paint_context_.swapchain_vsync);
+        paint_context_.swapchain_vsync, hdr10_wanted, new_swapchain_hdr10, surface_offers_hdr10);
     if (paint_context_.swapchain == VK_NULL_HANDLE) {
       // Failed to create the swapchain for the new Vulkan surface - destroy the
       // Vulkan surface.
@@ -895,6 +904,34 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_su
     }
     // Successfully attached (at least for now).
   }
+
+  // HDR10: the swapchain's mode, and what the surface offers (surface_hdr10 for the host, which
+  // offers HDR only where it is). A surface that offers HDR10 but whose swapchain could not take it
+  // stays SDR for a while; one that does not offer it is not asked again until it does.
+  paint_context_.swapchain_hdr10 = new_swapchain_hdr10;
+  paint_context_.surface_offers_hdr10 = surface_offers_hdr10;
+  paint_context_.swapchain_hdr10_metadata[0] = 0.0f;
+  paint_context_.swapchain_hdr10_metadata[1] = 0.0f;
+  surface_hdr10_.store(surface_offers_hdr10 ? SurfaceHdr10::kYes : SurfaceHdr10::kNo,
+                       std::memory_order_relaxed);
+  if (hdr10_wanted && !new_swapchain_hdr10) {
+    if (surface_offers_hdr10) NoteHdr10Failure();
+    REXLOG_WARN("VulkanPresenter: HDR10 output asked for, but {}: the swapchain stays SDR",
+                surface_offers_hdr10 ? "the HDR10 swapchain could not be made"
+                                     : "the surface offers no HDR10 format (BT.2020 PQ)");
+  }
+  if (swap_chain_hdr10_.exchange(new_swapchain_hdr10, std::memory_order_relaxed) !=
+      new_swapchain_hdr10) {
+    REXLOG_INFO("VulkanPresenter: swapchain {}x{} now {}", paint_context_.swapchain_extent.width,
+                paint_context_.swapchain_extent.height,
+                new_swapchain_hdr10
+                    ? fmt::format("HDR10 ({}, BT.2020 PQ: VK_COLOR_SPACE_HDR10_ST2084_EXT)",
+                                  new_swapchain_format == VK_FORMAT_A2B10G10R10_UNORM_PACK32
+                                      ? "A2B10G10R10"
+                                      : "A2R10G10B10")
+                    : std::string("SDR (sRGB: VK_COLOR_SPACE_SRGB_NONLINEAR_KHR)"));
+  }
+  UpdateSwapchainHdrMetadata();
 
   // From now on, in case of failure,
   // paint_context_.DestroySwapchainAndVulkanSurface must be called before
@@ -1065,6 +1102,37 @@ void VulkanPresenter::DisconnectPaintingFromSurfaceFromUIThreadImpl() {
   paint_context_.DestroySwapchainAndVulkanSurface();
 }
 
+void VulkanPresenter::UpdateSwapchainHdrMetadata() {
+  const VulkanDevice::Functions& dfn = vulkan_device_->functions();
+  if (!paint_context_.swapchain_hdr10 || paint_context_.swapchain == VK_NULL_HANDLE ||
+      !dfn.vkSetHdrMetadataEXT) {
+    return;
+  }
+  const float max_nits = hdr10_content_max_nits_.load(std::memory_order_relaxed);
+  const float average_nits = hdr10_content_average_nits_.load(std::memory_order_relaxed);
+  if (max_nits <= 0.0f || (paint_context_.swapchain_hdr10_metadata[0] == max_nits &&
+                           paint_context_.swapchain_hdr10_metadata[1] == average_nits)) {
+    return;
+  }
+  // The signal's: BT.2020 primaries, D65 white; the content's light levels as the host gives them
+  // (the brightest is also the mastering display's peak).
+  VkHdrMetadataEXT metadata = {};
+  metadata.sType = VK_STRUCTURE_TYPE_HDR_METADATA_EXT;
+  metadata.displayPrimaryRed = {0.708f, 0.292f};
+  metadata.displayPrimaryGreen = {0.170f, 0.797f};
+  metadata.displayPrimaryBlue = {0.131f, 0.046f};
+  metadata.whitePoint = {0.3127f, 0.3290f};
+  metadata.maxLuminance = max_nits;
+  metadata.minLuminance = 0.0f;
+  metadata.maxContentLightLevel = max_nits;
+  metadata.maxFrameAverageLightLevel = std::min(average_nits, max_nits);
+  dfn.vkSetHdrMetadataEXT(vulkan_device_->device(), 1, &paint_context_.swapchain, &metadata);
+  paint_context_.swapchain_hdr10_metadata[0] = max_nits;
+  paint_context_.swapchain_hdr10_metadata[1] = average_nits;
+  REXLOG_INFO("VulkanPresenter: HDR10 metadata: content up to {:.0f} nits, frame average {:.0f}",
+              max_nits, metadata.maxFrameAverageLightLevel);
+}
+
 bool VulkanPresenter::RefreshGuestOutputImpl(
     uint32_t mailbox_index, uint32_t frontbuffer_width, uint32_t frontbuffer_height,
     std::function<bool(GuestOutputRefreshContext& context)> refresher, bool& is_8bpc_out_ref) {
@@ -1100,6 +1168,9 @@ bool VulkanPresenter::RefreshGuestOutputImpl(
   bool refresher_succeeded = refresher(context);
   if (refresher_succeeded) {
     image_instance.ever_successfully_refreshed = true;
+    // The mode painting puts the swapchain in (PaintAndPresentImpl).
+    guest_output_hdr10_refreshed_.store(GuestOutputIsHdr10(mailbox_index),
+                                        std::memory_order_relaxed);
   }
   // Even if the refresher has returned false, it still might have submitted
   // some commands referencing the image. It's better to put an excessive
@@ -1130,8 +1201,11 @@ bool VulkanPresenter::RefreshGuestOutputImpl(
 VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
     const VulkanDevice* vulkan_device, VkSurfaceKHR surface, uint32_t width, uint32_t height,
     VkSwapchainKHR old_swapchain, uint32_t& present_queue_family_out, VkFormat& image_format_out,
-    VkExtent2D& image_extent_out, bool& is_fifo_out, bool& ui_surface_unusable_out, bool vsync) {
+    VkExtent2D& image_extent_out, bool& is_fifo_out, bool& ui_surface_unusable_out, bool vsync,
+    bool hdr10, bool& hdr10_out, bool& surface_offers_hdr10_out) {
   ui_surface_unusable_out = false;
+  hdr10_out = false;
+  surface_offers_hdr10_out = false;
 
   const VulkanInstance::Functions& ifn = vulkan_device->vulkan_instance()->functions();
   const VkPhysicalDevice physical_device = vulkan_device->physical_device();
@@ -1310,6 +1384,31 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
       image_format = surface_formats.front();
     }
   }
+  // HDR10 (SetGuestOutputHdr10FromRefresher): a 10-bit format in the HDR10 (BT.2020 PQ) colour space,
+  // where the surface offers one (VK_EXT_swapchain_colorspace; a Windows HDR display with Windows HDR
+  // on, gamescope with its HDR output on). The guest output's own A2B10G10R10 first.
+  const VkSurfaceFormatKHR sdr_image_format = image_format;
+  if (vulkan_device->vulkan_instance()->extensions().ext_EXT_swapchain_colorspace) {
+    auto hdr10_format_it = surface_formats.cend();
+    for (auto it = surface_formats.cbegin(); it != surface_formats.cend(); ++it) {
+      if (it->colorSpace != VK_COLOR_SPACE_HDR10_ST2084_EXT) {
+        continue;
+      }
+      if (it->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32) {
+        hdr10_format_it = it;
+        break;
+      }
+      if (it->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 &&
+          hdr10_format_it == surface_formats.cend()) {
+        hdr10_format_it = it;
+      }
+    }
+    surface_offers_hdr10_out = hdr10_format_it != surface_formats.cend();
+    if (hdr10 && surface_offers_hdr10_out) {
+      image_format = *hdr10_format_it;
+      hdr10_out = true;
+    }
+  }
 
   // Get presentation modes.
   std::vector<VkPresentModeKHR> present_modes;
@@ -1432,7 +1531,21 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
   swapchain_create_info.clipped = VK_TRUE;
   swapchain_create_info.oldSwapchain = old_swapchain;
   VkSwapchainKHR swapchain;
-  if (dfn.vkCreateSwapchainKHR(device, &swapchain_create_info, nullptr, &swapchain) != VK_SUCCESS) {
+  VkResult swapchain_create_result =
+      dfn.vkCreateSwapchainKHR(device, &swapchain_create_info, nullptr, &swapchain);
+  if (swapchain_create_result != VK_SUCCESS && hdr10_out) {
+    // The HDR10 one refused: SDR as before (the caller notes the failure).
+    REXLOG_WARN("VulkanPresenter: Failed to create an HDR10 swapchain (VkResult {}), making an SDR one",
+                int32_t(swapchain_create_result));
+    hdr10_out = false;
+    swapchain_create_info.imageFormat = sdr_image_format.format;
+    swapchain_create_info.imageColorSpace = sdr_image_format.colorSpace;
+    // The old swapchain is retired by the failed call (destroyed by the caller).
+    swapchain_create_info.oldSwapchain = VK_NULL_HANDLE;
+    swapchain_create_result =
+        dfn.vkCreateSwapchainKHR(device, &swapchain_create_info, nullptr, &swapchain);
+  }
+  if (swapchain_create_result != VK_SUCCESS) {
     REXLOG_ERROR("VulkanPresenter: Failed to create a swapchain");
     return VK_NULL_HANDLE;
   }
@@ -1515,8 +1628,10 @@ bool VulkanPresenter::GuestOutputImage::Initialize() {
   image_create_info.arrayLayers = 1;
   image_create_info.samples = VK_SAMPLE_COUNT_1_BIT;
   image_create_info.tiling = VK_IMAGE_TILING_OPTIMAL;
-  image_create_info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+  // Transfer destination: an observer's HDR10 frame is copied in as it is.
+  image_create_info.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                            VK_IMAGE_USAGE_STORAGE_BIT;
   image_create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   image_create_info.queueFamilyIndexCount = 0;
   image_create_info.pQueueFamilyIndices = nullptr;
@@ -1561,6 +1676,18 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
   if (PresentVsync() != paint_context_.swapchain_vsync) {
     return PaintResult::kNotPresentedConnectionOutdated;
   }
+  // HDR10 (SetGuestOutputHdr10FromRefresher): an image in the other mode than the swapchain's is
+  // painted after the UI thread has made the swapchain again in its mode (one frame is not shown) -
+  // where the surface offers HDR10, and not for a while after an HDR10 swapchain was refused.
+  {
+    const bool hdr10 = guest_output_hdr10_refreshed_.load(std::memory_order_relaxed) &&
+                       paint_context_.surface_offers_hdr10 && !Hdr10RecentlyFailed();
+    if (hdr10 != paint_context_.swapchain_hdr10) {
+      hdr10_wanted_.store(hdr10, std::memory_order_relaxed);
+      return PaintResult::kNotPresentedConnectionOutdated;
+    }
+  }
+  UpdateSwapchainHdrMetadata();
   // Begin the submission in place of the one not currently potentially used on
   // the GPU.
   uint64_t current_paint_submission_index =
@@ -2179,7 +2306,8 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
         *this, paint_context_.swapchain_extent.width, paint_context_.swapchain_extent.height,
         draw_command_buffer, ui_submission_tracker_.GetCurrentSubmission(),
         ui_submission_tracker_.UpdateAndGetCompletedSubmission(),
-        paint_context_.swapchain_render_pass, paint_context_.swapchain_render_pass_format);
+        paint_context_.swapchain_render_pass, paint_context_.swapchain_render_pass_format,
+        paint_context_.swapchain_hdr10, hdr10_ui_white_nits());
     ExecuteUIDrawersFromUIThread(ui_draw_context);
   }
 

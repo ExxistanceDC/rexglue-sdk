@@ -2438,11 +2438,15 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
     display_height = observer_source.display_height;
   }
 
+  // An observer's HDR10 image (GpuSwapSource::hdr10): the final signal already, in the guest output's
+  // format (A2B10G10R10) - copied in as it is, without the gamma ramp or FXAA (both are for the
+  // guest's SDR frontbuffer), as the Direct3D 12 backend does.
+  const bool hdr10 = from_observer && observer_source.hdr10;
   presenter->RefreshGuestOutput(
       guest_output_width, guest_output_height, display_width, display_height,
-      [this, guest_output_width, guest_output_height, frontbuffer_format, swap_texture_view,
-       swap_post_effect, swap_source_needs_rb_swap, observer_image,
-       swap_texture_layout](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
+      [this, presenter, guest_output_width, guest_output_height, frontbuffer_format,
+       swap_texture_view, swap_post_effect, swap_source_needs_rb_swap, observer_image,
+       swap_texture_layout, hdr10](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
         // In case the swap command is the only one in the frame.
         if (!BeginSubmission(true)) {
           return false;
@@ -2450,16 +2454,58 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
         // An observer's image: its writes (earlier submissions on this queue) made visible to
         // the reads below; it stays in its layout.
         if (observer_image != VK_NULL_HANDLE) {
-          PushImageMemoryBarrier(observer_image, ui::vulkan::util::InitializeSubresourceRange(),
-                                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                 VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                                 swap_texture_layout, swap_texture_layout);
+          PushImageMemoryBarrier(
+              observer_image, ui::vulkan::util::InitializeSubresourceRange(),
+              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+              hdr10 ? VK_PIPELINE_STAGE_TRANSFER_BIT
+                    : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+              VK_ACCESS_MEMORY_WRITE_BIT,
+              hdr10 ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT, swap_texture_layout,
+              swap_texture_layout);
         }
 
         auto& vulkan_context =
             static_cast<ui::vulkan::VulkanPresenter::VulkanGuestOutputRefreshContext&>(context);
+
+        if (hdr10) {
+          presenter->SetGuestOutputHdr10FromRefresher(true);
+          context.SetIs8bpc(false);
+          const VkImageSubresourceRange range = ui::vulkan::util::InitializeSubresourceRange();
+          // Overwritten whole: from the presenter's last use, its old contents dropped.
+          const bool written = vulkan_context.image_ever_written_previously();
+          PushImageMemoryBarrier(
+              vulkan_context.image(), range,
+              written ? ui::vulkan::VulkanPresenter::kGuestOutputInternalStageMask
+                      : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+              VK_PIPELINE_STAGE_TRANSFER_BIT,
+              written ? ui::vulkan::VulkanPresenter::kGuestOutputInternalAccessMask : 0,
+              VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+          SubmitBarriers(true);
+          VkImageCopy region = {};
+          region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+          region.srcSubresource.layerCount = 1;
+          region.dstSubresource = region.srcSubresource;
+          region.extent = {guest_output_width, guest_output_height, 1};
+          deferred_command_buffer_.CmdVkCopyImage(observer_image, swap_texture_layout,
+                                                  vulkan_context.image(),
+                                                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, region);
+          // To the presenter; the observer's image back to its own work (an execution dependency
+          // for its next writes).
+          PushImageMemoryBarrier(vulkan_context.image(), range, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 ui::vulkan::VulkanPresenter::kGuestOutputInternalStageMask,
+                                 VK_ACCESS_TRANSFER_WRITE_BIT,
+                                 ui::vulkan::VulkanPresenter::kGuestOutputInternalAccessMask,
+                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                 ui::vulkan::VulkanPresenter::kGuestOutputInternalLayout);
+          PushImageMemoryBarrier(observer_image, range, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, swap_texture_layout,
+                                 swap_texture_layout);
+          SubmitBarriers(true);
+          EndSubmission(true);
+          return true;
+        }
+
         uint64_t guest_output_image_version = vulkan_context.image_version();
 
         const ui::vulkan::VulkanDevice* const vulkan_device = GetVulkanDevice();
