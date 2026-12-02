@@ -32,6 +32,8 @@ REXCVAR_DECLARE(bool, fullscreen);
 REXCVAR_DECLARE(bool, fullscreen_exclusive);
 REXCVAR_DECLARE(std::string, fullscreen_mode);
 REXCVAR_DECLARE(int32_t, monitor);
+REXCVAR_DECLARE(std::string, window_position);
+REXCVAR_DECLARE(bool, window_maximized);
 REXCVAR_DECLARE(std::string, video_driver);
 
 // Display (guest video mode; defined in src/ui/window.cpp)

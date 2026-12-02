@@ -10,7 +10,9 @@
  */
 
 #include <algorithm>
+#include <charconv>
 #include <iterator>
+#include <string_view>
 
 #include <rex/assert.h>
 #include <rex/cvar.h>
@@ -48,6 +50,17 @@ REXCVAR_DEFINE_INT32(monitor, 0, "UI/Window",
                      "Monitor index to display on (0 = default, 1 = primary, 2 = "
                      "second monitor, etc.)")
     .range(0, 16);
+
+// window_position, window_maximized and window_width / window_height follow the
+// window as the user moves, resizes or maximizes it (ReXApp keeps them up to
+// date), so a config saved later reopens the window where it was.
+REXCVAR_DEFINE_STRING(window_position, "", "UI/Window",
+                      "Where the window opens and returns to from fullscreen: its client area's "
+                      "top-left corner as X,Y in desktop pixels (physical; points on macOS), kept "
+                      "inside the display it lands on. Empty = centered on the display (monitor)");
+
+REXCVAR_DEFINE_BOOL(window_maximized, false, "UI/Window",
+                    "Open the window maximized, and return to it maximized from fullscreen");
 
 REXCVAR_DEFINE_STRING(video_driver, "", "UI/Window",
                       "SDL video driver to use, such as \"wayland\" or \"x11\". Empty picks "
@@ -345,6 +358,85 @@ void Window::ResolveConfiguredLogicalSize(uint32_t& width_out, uint32_t& height_
   }
   width_out = uint32_t(std::clamp(configured_width, 1, 8192));
   height_out = uint32_t(std::clamp(configured_height, 1, 8192));
+}
+
+void Window::SetDesiredPosition(int32_t new_x, int32_t new_y) {
+  if (has_desired_position_ && desired_x_ == new_x && desired_y_ == new_y) {
+    return;
+  }
+  has_desired_position_ = true;
+  desired_x_ = new_x;
+  desired_y_ = new_y;
+  if (!CanApplyState()) {
+    return;
+  }
+  WindowDestructionReceiver destruction_receiver(this);
+  ApplyNewDesiredPosition();
+  if (destruction_receiver.IsWindowDestroyedOrStateInapplicable()) {
+    return;
+  }
+}
+
+bool Window::ResolveConfiguredPosition(int32_t& x_out, int32_t& y_out) {
+  const std::string& text = REXCVAR_GET(window_position);
+  const size_t comma = text.find(',');
+  if (comma == std::string::npos) {
+    return false;
+  }
+  // Desktop coordinates fit in 16 bits on every platform (Windows packs them so in its messages).
+  auto parse = [](std::string_view s, int32_t& out) {
+    while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
+    while (!s.empty() && s.back() == ' ') s.remove_suffix(1);
+    const auto result = std::from_chars(s.data(), s.data() + s.size(), out);
+    return result.ec == std::errc() && result.ptr == s.data() + s.size() && out >= -32768 &&
+           out <= 32767;
+  };
+  int32_t x = 0, y = 0;
+  if (!parse(std::string_view(text).substr(0, comma), x) ||
+      !parse(std::string_view(text).substr(comma + 1), y)) {
+    REXLOG_WARN("window_position '{}' is not X,Y: the window is centered", text);
+    return false;
+  }
+  x_out = x;
+  y_out = y;
+  return true;
+}
+
+void Window::SetDesiredMaximized(bool new_maximized) {
+  if (desired_maximized_ == new_maximized) {
+    return;
+  }
+  desired_maximized_ = new_maximized;
+  if (!CanApplyState()) {
+    return;
+  }
+  WindowDestructionReceiver destruction_receiver(this);
+  ApplyNewDesiredMaximized();
+  if (destruction_receiver.IsWindowDestroyedOrStateInapplicable()) {
+    return;
+  }
+}
+
+void Window::OnPlacementUpdate(bool maximized, const NormalPlacement* normal,
+                               WindowDestructionReceiver& destruction_receiver) {
+  bool changed = desired_maximized_ != maximized;
+  desired_maximized_ = maximized;
+  if (normal) {
+    changed |= !has_desired_position_ || desired_x_ != normal->x || desired_y_ != normal->y ||
+               desired_logical_width_ != normal->logical_width ||
+               desired_logical_height_ != normal->logical_height;
+    has_desired_position_ = true;
+    desired_x_ = normal->x;
+    desired_y_ = normal->y;
+    desired_logical_width_ = normal->logical_width;
+    desired_logical_height_ = normal->logical_height;
+  }
+  if (!changed) {
+    return;
+  }
+  UIEvent e(this);
+  SendEventToListeners([&e](auto listener) { listener->OnPlacementChanged(e); },
+                       destruction_receiver);
 }
 
 void Window::SetTitle(const std::string_view new_title) {

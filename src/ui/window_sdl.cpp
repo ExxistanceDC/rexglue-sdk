@@ -100,14 +100,29 @@ bool WindowSDL::OpenImpl() {
   // SDL window coordinates are physical pixels on Windows and X11. Cocoa
   // uses logical points and applies the backing scale itself.
   SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
-#if REX_PLATFORM_MAC
-  int initial_width = int(GetDesiredLogicalWidth());
-  int initial_height = int(GetDesiredLogicalHeight());
-#else
-  int initial_width = int(SizeToPhysical(GetDesiredLogicalWidth()));
-  int initial_height = int(SizeToPhysical(GetDesiredLogicalHeight()));
-#endif
-  sdl_window_ = SDL_CreateWindow(GetTitle().c_str(), initial_width, initial_height, flags);
+  // A desired position opens the window there, at its size on that display -
+  // fullscreen goes to that display too. Without one SDL centers the window on
+  // the primary display (the monitor cvar may then move it).
+  const bool positioned = HasDesiredPosition();
+  SDL_DisplayID display = 0;
+  if (positioned) {
+    const SDL_Point corner = {GetDesiredX(), GetDesiredY()};
+    display = SDL_GetDisplayForPoint(&corner);
+  }
+  int initial_width = 0;
+  int initial_height = 0;
+  DesiredWindowSize(display, initial_width, initial_height);
+  SDL_PropertiesID props = SDL_CreateProperties();
+  SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, GetTitle().c_str());
+  SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, initial_width);
+  SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, initial_height);
+  SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, Sint64(flags));
+  if (positioned) {
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, GetDesiredX());
+    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, GetDesiredY());
+  }
+  sdl_window_ = SDL_CreateWindowWithProperties(props);
+  SDL_DestroyProperties(props);
   if (!sdl_window_) {
     REXLOG_ERROR("SDL_CreateWindow failed: {}", SDL_GetError());
     return false;
@@ -115,7 +130,13 @@ bool WindowSDL::OpenImpl() {
   sdl_window_id_ = SDL_GetWindowID(sdl_window_);
   sdl_app_context().RegisterWindow(sdl_window_id_, this);
 
-  CenterOnConfiguredDisplay();
+  if (!positioned) {
+    CenterOnConfiguredDisplay();
+  }
+  if (IsDesiredMaximized()) {
+    // Hidden: SDL maximizes it when shown, before fullscreen, so leaving fullscreen returns to it.
+    SDL_MaximizeWindow(sdl_window_);
+  }
 
   if (IsFullscreen()) {
     ApplyFullscreenModeNow();
@@ -133,7 +154,7 @@ bool WindowSDL::OpenImpl() {
   SDL_ShowWindow(sdl_window_);
   if (!IsFullscreen()) {
     SDL_SyncWindow(sdl_window_);
-    FitWindowOnDisplay();
+    FitWindowOnDisplay(!positioned);
   }
 
   // Actualize state for the common Window code. Listener dispatch is handled
@@ -259,17 +280,82 @@ void WindowSDL::ApplyNewFullscreen() {
   if (!sdl_window_) {
     return;
   }
+  const bool was_fullscreen = (SDL_GetWindowFlags(sdl_window_) & SDL_WINDOW_FULLSCREEN) != 0;
   ApplyFullscreenModeNow();
   SDL_SetWindowFullscreen(sdl_window_, IsFullscreen());
-  if (!IsFullscreen()) {
-    // A size requested while fullscreen was dropped (ApplyNewDesiredLogicalSize); apply it now
-    // that the window is windowed again (it also brings the title bar back on screen).
+  if (!IsFullscreen() && was_fullscreen) {
+    // Back to the desired place - also a size requested while fullscreen (dropped by
+    // ApplyNewDesiredLogicalSize) - rather than where SDL restores it: a window opened fullscreen
+    // has no windowed rectangle of its own yet. It also brings the title bar back on screen. (A
+    // windowed window stays as it is: RefreshFullscreen comes for a new fullscreen mode too.)
     SDL_SyncWindow(sdl_window_);
-    ApplyNewDesiredLogicalSize();
+    ApplyWindowedPlacement();
   }
 }
 
-void WindowSDL::FitWindowOnDisplay() {
+void WindowSDL::DesiredWindowSize(SDL_DisplayID display, int& width, int& height) const {
+#if REX_PLATFORM_MAC
+  (void)display;
+  width = int(GetDesiredLogicalWidth());
+  height = int(GetDesiredLogicalHeight());
+#else
+  // At the DPI of the display the window goes to (its own before it exists is the primary's).
+  uint32_t dpi = GetDpi();
+  if (display) {
+    const float scale = SDL_GetDisplayContentScale(display);
+    if (scale > 0.0f) {
+      dpi = uint32_t(scale * float(GetMediumDpi()) + 0.5f);
+    }
+  }
+  width = int(ConvertSizeDpi(GetDesiredLogicalWidth(), dpi, GetMediumDpi()));
+  height = int(ConvertSizeDpi(GetDesiredLogicalHeight(), dpi, GetMediumDpi()));
+#endif
+}
+
+void WindowSDL::ApplyWindowedPlacement() {
+  if (!sdl_window_ || IsFullscreen()) {
+    return;
+  }
+  const SDL_WindowFlags flags = SDL_GetWindowFlags(sdl_window_);
+  if (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED)) {
+    return;
+  }
+  if (IsDesiredMaximized()) {
+    // Maximized already (SDL returns a window from fullscreen to it): on the display it is on.
+    if (!(flags & SDL_WINDOW_MAXIMIZED)) {
+      PlaceNormalWindow();  // where it returns to from maximized
+      SDL_MaximizeWindow(sdl_window_);
+      SDL_SyncWindow(sdl_window_);
+    }
+    return;
+  }
+  if (flags & SDL_WINDOW_MAXIMIZED) {
+    SDL_RestoreWindow(sdl_window_);
+    SDL_SyncWindow(sdl_window_);
+  }
+  PlaceNormalWindow();
+}
+
+void WindowSDL::PlaceNormalWindow() {
+  const bool positioned = HasDesiredPosition();
+  SDL_DisplayID display = 0;
+  if (positioned) {
+    const SDL_Point corner = {GetDesiredX(), GetDesiredY()};
+    display = SDL_GetDisplayForPoint(&corner);
+  }
+  int width = 0, height = 0;
+  DesiredWindowSize(display, width, height);
+  if (width > 0 && height > 0) {
+    SDL_SetWindowSize(sdl_window_, width, height);
+  }
+  if (positioned) {
+    SDL_SetWindowPosition(sdl_window_, GetDesiredX(), GetDesiredY());
+  }
+  SDL_SyncWindow(sdl_window_);
+  FitWindowOnDisplay(!positioned);
+}
+
+void WindowSDL::FitWindowOnDisplay(bool center) {
   if (!sdl_window_ || (SDL_GetWindowFlags(sdl_window_) &
                        (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED))) {
     return;
@@ -296,8 +382,106 @@ void WindowSDL::FitWindowOnDisplay() {
     height = std::min(height, max_height);
     SDL_SetWindowSize(sdl_window_, width, height);
   }
-  SDL_SetWindowPosition(sdl_window_, usable.x + left + (max_width - width) / 2,
-                        usable.y + top + (max_height - height) / 2);
+  // The client area's corner: centered, or moved only as far as needed to bring the window in.
+  const int min_x = usable.x + left, max_x = min_x + max_width - width;
+  const int min_y = usable.y + top, max_y = min_y + max_height - height;
+  int x = 0, y = 0;
+  SDL_GetWindowPosition(sdl_window_, &x, &y);
+  const int new_x = center ? min_x + (max_width - width) / 2 : std::clamp(x, min_x, max_x);
+  const int new_y = center ? min_y + (max_height - height) / 2 : std::clamp(y, min_y, max_y);
+  if (new_x != x || new_y != y) {
+    SDL_SetWindowPosition(sdl_window_, new_x, new_y);
+  }
+}
+
+bool WindowSDL::NormalPlacementOnDisplay(SDL_DisplayID display, NormalPlacement& placement) const {
+  if (!display || !HasDesiredPosition()) {
+    return false;
+  }
+  int width = 0, height = 0;
+  DesiredWindowSize(0, width, height);
+  const SDL_Point middle = {GetDesiredX() + width / 2, GetDesiredY() + height / 2};
+  if (SDL_GetDisplayForPoint(&middle) == display) {
+    return false;
+  }
+  SDL_Rect usable = {};
+  if (!SDL_GetDisplayUsableBounds(display, &usable)) {
+    return false;
+  }
+  DesiredWindowSize(display, width, height);
+  placement.x = usable.x + std::max(0, (usable.w - width) / 2);
+  placement.y = usable.y + std::max(0, (usable.h - height) / 2);
+  placement.logical_width = GetDesiredLogicalWidth();
+  placement.logical_height = GetDesiredLogicalHeight();
+  return true;
+}
+
+void WindowSDL::TrackPlacement(WindowDestructionReceiver& destruction_receiver) {
+  // While fullscreen (also on the way in or out, when IsFullscreen already says where it is going)
+  // the window's rectangle is the display's, not the place it returns to.
+  if (!sdl_window_ || IsFullscreen()) {
+    return;
+  }
+  const SDL_WindowFlags flags = SDL_GetWindowFlags(sdl_window_);
+  if (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) {
+    return;
+  }
+  NormalPlacement normal = {};
+  if (flags & SDL_WINDOW_MAXIMIZED) {
+    // Maximized on another display than its normal place (dragged to that display's top edge):
+    // it returns from maximized there, centered, as SDL does when leaving fullscreen.
+    const bool moved = NormalPlacementOnDisplay(SDL_GetDisplayForWindow(sdl_window_), normal);
+    OnPlacementUpdate(true, moved ? &normal : nullptr, destruction_receiver);
+    return;
+  }
+  int width = 0, height = 0;
+  SDL_GetWindowPosition(sdl_window_, &normal.x, &normal.y);
+  SDL_GetWindowSize(sdl_window_, &width, &height);
+  if (width <= 0 || height <= 0) {
+    return;
+  }
+#if REX_PLATFORM_MAC
+  // Cocoa reports the client size in logical points.
+  normal.logical_width = uint32_t(width);
+  normal.logical_height = uint32_t(height);
+#else
+  // The desired logical size stays if it still gives this size: converting back and forth would
+  // creep by a pixel at a scaled DPI.
+  normal.logical_width = SizeToPhysical(GetDesiredLogicalWidth()) == uint32_t(width)
+                             ? GetDesiredLogicalWidth()
+                             : SizeToLogical(uint32_t(width));
+  normal.logical_height = SizeToPhysical(GetDesiredLogicalHeight()) == uint32_t(height)
+                              ? GetDesiredLogicalHeight()
+                              : SizeToLogical(uint32_t(height));
+#endif
+  OnPlacementUpdate(false, &normal, destruction_receiver);
+}
+
+void WindowSDL::FollowDisplayInFullscreen(WindowDestructionReceiver& destruction_receiver) {
+  // A fullscreen window moved to another display (Win+Shift+arrow) takes its windowed place
+  // along: leaving fullscreen, or opening next time, shows it on that display.
+  if (!sdl_window_ || !IsFullscreen()) {
+    return;
+  }
+  NormalPlacement normal = {};
+  if (NormalPlacementOnDisplay(SDL_GetDisplayForWindow(sdl_window_), normal)) {
+    OnPlacementUpdate(IsDesiredMaximized(), &normal, destruction_receiver);
+  }
+}
+
+void WindowSDL::ApplyNewDesiredPosition() {
+  if (!sdl_window_ || IsFullscreen() ||
+      (SDL_GetWindowFlags(sdl_window_) &
+       (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED))) {
+    return;
+  }
+  SDL_SetWindowPosition(sdl_window_, GetDesiredX(), GetDesiredY());
+  SDL_SyncWindow(sdl_window_);
+  FitWindowOnDisplay(false);
+}
+
+void WindowSDL::ApplyNewDesiredMaximized() {
+  ApplyWindowedPlacement();
 }
 
 void WindowSDL::ApplyNewMonitor() {
@@ -321,14 +505,13 @@ void WindowSDL::ApplyNewDesiredLogicalSize() {
                        (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED))) {
     return;
   }
-#if REX_PLATFORM_MAC
-  SDL_SetWindowSize(sdl_window_, int(GetDesiredLogicalWidth()), int(GetDesiredLogicalHeight()));
-#else
-  SDL_SetWindowSize(sdl_window_, int(SizeToPhysical(GetDesiredLogicalWidth())),
-                    int(SizeToPhysical(GetDesiredLogicalHeight())));
-#endif
+  int width = 0, height = 0;
+  DesiredWindowSize(0, width, height);
+  SDL_SetWindowSize(sdl_window_, width, height);
   SDL_SyncWindow(sdl_window_);
-  FitWindowOnDisplay();
+  // The window keeps its corner where it was put, moving only as far as the new size needs to fit
+  // on the display; one never placed is centered.
+  FitWindowOnDisplay(!HasDesiredPosition());
 }
 
 void WindowSDL::CenterOnConfiguredDisplay() {
@@ -542,23 +725,16 @@ void WindowSDL::HandleWindowEvent(SDL_Event& event) {
       OnActualSizeUpdate(uint32_t(event.window.data1), uint32_t(event.window.data2),
                          destruction_receiver);
       break;
-    case SDL_EVENT_WINDOW_RESIZED: {
-      // Track the user-driven size as the desired size for the normal state
-      // only (mirrors the Win32 WM_SIZE handling).
-      SDL_WindowFlags flags = SDL_GetWindowFlags(sdl_window_);
-      if (!(flags & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED))) {
-#if REX_PLATFORM_MAC
-        // Cocoa reports the client size in logical points. Converting it from
-        // the backing DPI a second time would halve the desired size on Retina
-        // displays.
-        OnDesiredLogicalSizeUpdate(uint32_t(event.window.data1), uint32_t(event.window.data2));
-#else
-        OnDesiredLogicalSizeUpdate(SizeToLogical(uint32_t(event.window.data1)),
-                                   SizeToLogical(uint32_t(event.window.data2)));
-#endif
-      }
+    case SDL_EVENT_WINDOW_MOVED:
+    case SDL_EVENT_WINDOW_RESIZED:
+    case SDL_EVENT_WINDOW_MAXIMIZED:
+      // The user-driven position, size and maximized state, as the desired
+      // state for the normal windowed state (mirrors the Win32 WM_SIZE
+      // handling). Read from the window as it is now rather than from the
+      // event: the events of a drag queue up until it ends, and those of a
+      // move into or out of fullscreen describe the way there.
+      TrackPlacement(destruction_receiver);
       break;
-    }
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: {
       UISetupEvent e(this);
       OnDpiChanged(e, destruction_receiver);
@@ -567,6 +743,7 @@ void WindowSDL::HandleWindowEvent(SDL_Event& event) {
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED: {
       MonitorUpdateEvent e(this, true);
       OnMonitorUpdate(e);
+      FollowDisplayInFullscreen(destruction_receiver);
       break;
     }
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
@@ -584,6 +761,9 @@ void WindowSDL::HandleWindowEvent(SDL_Event& event) {
       break;
     case SDL_EVENT_WINDOW_RESTORED:
       OnRestored(destruction_receiver);
+      if (!destruction_receiver.IsWindowDestroyed()) {
+        TrackPlacement(destruction_receiver);
+      }
       break;
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
       // SDL destroys nothing on its own; this is the veto point.

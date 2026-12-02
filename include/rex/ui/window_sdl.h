@@ -53,6 +53,8 @@ class WindowSDL final : public Window {
   void ApplyNewFullscreen() override;
   void ApplyNewMonitor() override;
   void ApplyNewDesiredLogicalSize() override;
+  void ApplyNewDesiredPosition() override;
+  void ApplyNewDesiredMaximized() override;
   void ApplyNewTitle() override;
   void ApplyNewMouseCapture() override;
   void ApplyNewMouseRelease() override;
@@ -76,9 +78,23 @@ class WindowSDL final : public Window {
 
   void ApplyFullscreenModeNow();
   void CenterOnConfiguredDisplay();
+  // The desired logical size in SDL window coordinates on `display` (at its DPI; 0 = the window's
+  // own).
+  void DesiredWindowSize(SDL_DisplayID display, int& width, int& height) const;
+  // Windowed: the desired place - maximized, or the desired size at the desired position (centered
+  // without one) - inside the display's usable area.
+  void ApplyWindowedPlacement();
+  void PlaceNormalWindow();
   // Windowed: keeps the whole window, frame and title bar, inside the display's usable area
-  // (shrinking a client area too large for it) and centers it there.
-  void FitWindowOnDisplay();
+  // (shrinking a client area too large for it); `center` centers it there, else it moves only as
+  // far as it must.
+  void FitWindowOnDisplay(bool center);
+  // If the desired normal place is on another display than `display`: that place centered on
+  // `display` (true).
+  bool NormalPlacementOnDisplay(SDL_DisplayID display, NormalPlacement& placement) const;
+  // The window's place as the user left it, as the desired state (outside fullscreen).
+  void TrackPlacement(WindowDestructionReceiver& destruction_receiver);
+  void FollowDisplayInFullscreen(WindowDestructionReceiver& destruction_receiver);
   void ApplyCursorVisibilityNow();
   void ApplyTextInputActiveNow();
   void RearmCursorAutoHideTimer();

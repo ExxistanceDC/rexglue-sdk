@@ -261,6 +261,28 @@ class Window {
                              uint32_t new_desired_logical_height);
   static void ResolveConfiguredLogicalSize(uint32_t& width_out, uint32_t& height_out);
 
+  // The desired position of the window when it's neither maximized nor
+  // fullscreen: its client area's top-left corner on the desktop, in the
+  // platform's window coordinates (physical pixels on Windows and X11, points
+  // on macOS). Without one, the window is centered on its display. The window
+  // opens there and returns there from fullscreen, kept inside the display it
+  // lands on. The implementation updates it when the user moves the window.
+  bool HasDesiredPosition() const { return has_desired_position_; }
+  int32_t GetDesiredX() const { return desired_x_; }
+  int32_t GetDesiredY() const { return desired_y_; }
+  void SetDesiredPosition(int32_t new_x, int32_t new_y);
+  // Forgets the position: the window is centered the next time it's placed
+  // (opened, or back from fullscreen); it doesn't move now.
+  void ClearDesiredPosition() { has_desired_position_ = false; }
+  // The window_position cvar ("X,Y"); false if it's empty or not a position.
+  static bool ResolveConfiguredPosition(int32_t& x_out, int32_t& y_out);
+
+  // Whether the window is maximized when it's not fullscreen: it opens so and
+  // returns so from fullscreen. The implementation updates it when the user
+  // maximizes or restores the window.
+  bool IsDesiredMaximized() const { return desired_maximized_; }
+  void SetDesiredMaximized(bool new_maximized);
+
   // 0 width or height may be returned even in case of an open window with a
   // valid non-zero-area surface depending on the platform.
   uint32_t GetActualPhysicalWidth() const { return HasActualState() ? actual_physical_width_ : 0; }
@@ -527,6 +549,11 @@ class Window {
   virtual void ApplyNewFullscreen() {}
   virtual void ApplyNewMonitor() {}
   virtual void ApplyNewDesiredLogicalSize() {}
+  // Only when the window is neither maximized nor fullscreen; otherwise the
+  // position is used when the window next returns to the normal state.
+  virtual void ApplyNewDesiredPosition() {}
+  // Not while fullscreen; the window returns maximized or not from it.
+  virtual void ApplyNewDesiredMaximized() {}
   virtual void ApplyNewTitle() {}
   // can_apply_state_in_current_phase whether the window is in a life cycle
   // phase that would normally accept Apply calls (the native window surely
@@ -601,6 +628,20 @@ class Window {
     desired_logical_width_ = new_desired_logical_width;
     desired_logical_height_ = new_desired_logical_height;
   }
+  // For calling when the user (or the platform) has moved, resized, maximized
+  // or restored the window outside fullscreen: `maximized` is its state now,
+  // and `normal` its position and size if it's in the normal state (null when
+  // maximized, which keeps the normal placement it had). Stores them as the
+  // desired state and, if that has changed, sends OnPlacementChanged to the
+  // listeners.
+  struct NormalPlacement {
+    int32_t x;
+    int32_t y;
+    uint32_t logical_width;
+    uint32_t logical_height;
+  };
+  void OnPlacementUpdate(bool maximized, const NormalPlacement* normal,
+                         WindowDestructionReceiver& destruction_receiver);
   // If the size of the client area is the same as the currently assumed one
   // (the desired / last size for a newly opened / reopened window, the last
   // actual size for an already open window), does nothing and returns false.
@@ -719,6 +760,10 @@ class Window {
 
   uint32_t desired_logical_width_ = 0;
   uint32_t desired_logical_height_ = 0;
+  bool has_desired_position_ = false;
+  int32_t desired_x_ = 0;
+  int32_t desired_y_ = 0;
+  bool desired_maximized_ = false;
   // Set by the implementation via OnActualSizeUpdate (from OpenImpl or from the
   // platform resize handler).
   uint32_t actual_physical_width_ = 0;

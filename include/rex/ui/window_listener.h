@@ -38,6 +38,14 @@ class WindowListener {
 
   virtual void OnDpiChanged(UISetupEvent&) {}
   virtual void OnResize(UISetupEvent&) {}
+  // The window's place outside fullscreen has changed - the user moved,
+  // resized, maximized or restored it: Window::HasDesiredPosition /
+  // GetDesiredX / GetDesiredY, GetDesiredLogicalWidth / Height and
+  // IsDesiredMaximized give the new one. On Windows a drag usually ends in one
+  // (the events wait for the end of the move / size loop); elsewhere it may
+  // come many times during a drag, so a listener that writes files should wait
+  // for the changes to stop.
+  virtual void OnPlacementChanged(UIEvent&) {}
 
   virtual void OnGotFocus(UISetupEvent&) {}
   virtual void OnLostFocus(UISetupEvent&) {}

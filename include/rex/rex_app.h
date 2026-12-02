@@ -225,6 +225,13 @@ class ReXApp : public ui::WindowedApp, public ui::WindowListener, public ui::Win
   virtual void OnWindowMinimized() {}
   virtual void OnWindowRestored() {}
 
+  /// The window's place outside fullscreen changed: the user moved, resized,
+  /// maximized or restored it. The window cvars (window_position,
+  /// window_width / window_height, window_maximized) already hold the new
+  /// place, so a config written now reopens the window there. See
+  /// WindowListener::OnPlacementChanged for how often it comes.
+  virtual void OnWindowPlacementChanged() {}
+
   /// Creates the overlay toggled by bind_achievements. Override to replace the
   /// built-in achievement UI. Returning nullptr disables the overlay.
   virtual std::unique_ptr<ui::ImGuiDialog> CreateAchievementsOverlay();
@@ -289,6 +296,7 @@ class ReXApp : public ui::WindowedApp, public ui::WindowListener, public ui::Win
   void OnLostFocus(ui::UISetupEvent& e) override;
   void OnMinimized(ui::UIEvent& e) override;
   void OnRestored(ui::UIEvent& e) override;
+  void OnPlacementChanged(ui::UIEvent& e) override;
 
   // WindowInputListener overrides
   void OnKeyDown(ui::KeyEvent& e) override;
@@ -305,6 +313,9 @@ class ReXApp : public ui::WindowedApp, public ui::WindowListener, public ui::Win
   std::unique_ptr<ui::Window> window_;
   std::thread module_thread_;
   std::atomic<bool> shutting_down_{false};
+  // While OnPlacementChanged copies the window's place into its cvars: their change callbacks
+  // must not apply it back (window_width alone would resize the window to the old height).
+  bool mirroring_window_cvars_ = false;
   std::unique_ptr<ui::ImmediateDrawer> immediate_drawer_;
   std::unique_ptr<ui::ImGuiDrawer> imgui_drawer_;
 

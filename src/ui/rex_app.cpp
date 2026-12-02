@@ -352,10 +352,22 @@ bool ReXApp::SetupPresentation() {
     window_->SetFullscreen(true);
   }
   window_->SetMonitor(REXCVAR_GET(monitor));
+  // Where the window was (window_position, window_maximized): it opens there, also fullscreen on
+  // that display; a position wins over the monitor cvar.
+  {
+    int32_t x = 0, y = 0;
+    if (rex::ui::Window::ResolveConfiguredPosition(x, y)) {
+      window_->SetDesiredPosition(x, y);
+    }
+    window_->SetDesiredMaximized(REXCVAR_GET(window_maximized));
+  }
 
   auto on_window_cvar = [this](const char* name, std::function<void(std::string_view)> apply) {
     rex::cvar::RegisterChangeCallback(
         name, [this, apply = std::move(apply)](std::string_view, std::string_view value) {
+          if (mirroring_window_cvars_) {
+            return;  // the window's own place, copied by OnPlacementChanged
+          }
           app_context().CallInUIThread([this, apply, value = std::string(value)] {
             if (window_) {
               apply(value);
@@ -381,6 +393,17 @@ bool ReXApp::SetupPresentation() {
   };
   on_window_cvar("window_width", apply_window_size);
   on_window_cvar("window_height", apply_window_size);
+  on_window_cvar("window_position", [this](std::string_view) {
+    int32_t x = 0, y = 0;
+    if (rex::ui::Window::ResolveConfiguredPosition(x, y)) {
+      window_->SetDesiredPosition(x, y);
+    } else {
+      window_->ClearDesiredPosition();
+    }
+  });
+  on_window_cvar("window_maximized", [this](std::string_view value) {
+    window_->SetDesiredMaximized(rex::string::from_string<bool>(value, false));
+  });
   on_window_cvar("resolution", [this, apply_window_size](std::string_view value) {
     apply_window_size(value);
     window_->RefreshFullscreen();
@@ -582,6 +605,30 @@ void ReXApp::OnMinimized(ui::UIEvent& e) {
 void ReXApp::OnRestored(ui::UIEvent& e) {
   (void)e;
   OnWindowRestored();
+}
+
+void ReXApp::OnPlacementChanged(ui::UIEvent& e) {
+  (void)e;
+  if (!window_) {
+    return;
+  }
+  // The cvars follow the window, so a config saved now reopens it where it is. Only changed values
+  // are set; their change callbacks are muted meanwhile (on_window_cvar).
+  auto mirror = [](const char* name, const std::string& value) {
+    if (rex::cvar::GetFlagByName(name) != value) {
+      rex::cvar::SetFlagByName(name, value);
+    }
+  };
+  mirroring_window_cvars_ = true;
+  mirror("window_width", std::to_string(window_->GetDesiredLogicalWidth()));
+  mirror("window_height", std::to_string(window_->GetDesiredLogicalHeight()));
+  mirror("window_position", window_->HasDesiredPosition()
+                                ? fmt::format("{},{}", window_->GetDesiredX(),
+                                              window_->GetDesiredY())
+                                : std::string());
+  mirror("window_maximized", window_->IsDesiredMaximized() ? "true" : "false");
+  mirroring_window_cvars_ = false;
+  OnWindowPlacementChanged();
 }
 
 void ReXApp::OnDestroy() {
