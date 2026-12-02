@@ -157,6 +157,40 @@ uint8_t SdlTypeToXInputSubType(SDL_JoystickType t, const char* name) {
   }
 }
 
+// The joystick backend that opened a device: SDL writes its driver's letter into byte 14 of the
+// GUID (SDL_joystick.c, SDL_IsJoystickXInput and the checks beside it); DirectInput and the
+// platforms' own joystick drivers leave it 0.
+std::string BackendName(SDL_GUID guid) {
+  switch (guid.data[14]) {
+    case 'x':
+      return "XInput";
+    case 'r':
+      return "RawInput";
+    case 'h':
+      return "HIDAPI";
+    case 'w':
+      return "WGI";
+    case 'g':
+      return "GameInput";
+    case 'v':
+      return "Virtual";
+    case 'm':
+      return "MFi";
+    case 0:
+      return "system";
+    default:
+      return std::string("'") + static_cast<char>(guid.data[14]) + "'";
+  }
+}
+
+// A Bluetooth device's path names the Bluetooth bus or the HID service it is reached through
+// (classic HID 0x1124, HID over GATT 0x1812); SDL's connection state says only "wireless".
+bool PathIsBluetooth(const char* path) {
+  return NameContainsCI(path, "bthenum") || NameContainsCI(path, "bthledevice") ||
+         NameContainsCI(path, "00001124-0000-1000-8000-00805f9b34fb") ||
+         NameContainsCI(path, "00001812-0000-1000-8000-00805f9b34fb");
+}
+
 uint8_t GamepadSubType(SDL_Gamepad* gamepad) {
   return SdlTypeToXInputSubType(SDL_GetJoystickType(SDL_GetGamepadJoystick(gamepad)),
                                 SDL_GetGamepadName(gamepad));
@@ -350,6 +384,25 @@ void SDLInputDriver::EnumerateDevices(std::vector<DeviceInfo>& out) {
     info.pad_type = PadTypeOf(SDL_GetGamepadType(controller.sdl));
     info.vendor = SDL_GetGamepadVendor(controller.sdl);
     info.product = SDL_GetGamepadProduct(controller.sdl);
+    info.backend = controller.backend;
+    info.path = controller.path;
+    switch (SDL_GetGamepadConnectionState(controller.sdl)) {
+      case SDL_JOYSTICK_CONNECTION_WIRED:
+        info.connection = Connection::kWired;
+        break;
+      case SDL_JOYSTICK_CONNECTION_WIRELESS:
+        info.connection = Connection::kWireless;
+        break;
+      default:
+        break;
+    }
+    if (controller.bluetooth) {
+      info.connection = Connection::kBluetooth;
+    }
+    const SDL_PropertiesID props = SDL_GetGamepadProperties(controller.sdl);
+    info.rumble = SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+    info.trigger_rumble =
+        SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false);
     out.push_back(info);
   }
 }
@@ -459,6 +512,26 @@ X_RESULT SDLInputDriver::SetDevicePadEffects(DeviceId id, const PadEffects& effe
                         (effects.left_trigger != controller->shown.left_trigger ||
                          effects.right_trigger != controller->shown.right_trigger);
   if ((lights || triggers) && !SendDualSenseLocked(*controller, lights, triggers)) {
+    return X_ERROR_FUNCTION_FAILED;
+  }
+  return X_ERROR_SUCCESS;
+}
+
+X_RESULT SDLInputDriver::SetDeviceTriggerRumble(DeviceId id, uint16_t left, uint16_t right,
+                                                uint32_t duration_ms) {
+  if (!sdl_events_initialized_ || !SDL_Gamepad_initialized_) {
+    return X_ERROR_DEVICE_NOT_CONNECTED;
+  }
+  auto guard = DrainAndLock();
+  auto controller = FindController(id);
+  if (!controller) {
+    return X_ERROR_DEVICE_NOT_CONNECTED;
+  }
+  if (!SDL_RumbleGamepadTriggers(controller->sdl, left, right,
+                                 std::min(duration_ms, kRumbleDurationMs))) {
+    const char* name = SDL_GetGamepadName(controller->sdl);
+    REXLOG_WARN("SDL trigger rumble: \"{}\" ({}) did not take it: {}", name ? name : "?",
+                controller->backend, SDL_GetError());
     return X_ERROR_FUNCTION_FAILED;
   }
   return X_ERROR_SUCCESS;
@@ -792,6 +865,10 @@ void SDLInputDriver::OnControllerDeviceAddedLocked(const SDL_Event& event) {
   state.sdl = controller;
   state.id = AllocateDeviceId();
   state.state_changed = true;  // XInput starts with packet_number = 1
+  state.backend = BackendName(SDL_GetJoystickGUID(SDL_GetGamepadJoystick(controller)));
+  const char* path = SDL_GetGamepadPath(controller);
+  state.path = path ? path : "";
+  state.bluetooth = PathIsBluetooth(path);
   UpdateXCapabilities(state);
   controllers_.push_back(state);
 

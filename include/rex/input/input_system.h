@@ -97,6 +97,14 @@ class InputSystem : public system::IInputSystem {
   /// X_ERROR_DEVICE_NOT_CONNECTED for one the last query did not see.
   X_RESULT SetPadEffects(DeviceId id, const PadEffects& effects);
 
+  /// The device's trigger motors (InputDriver::SetDeviceTriggerRumble).
+  /// X_ERROR_DEVICE_NOT_CONNECTED for a device the last query did not see.
+  X_RESULT SetTriggerRumble(DeviceId id, uint16_t left, uint16_t right, uint32_t duration_ms);
+
+  /// The devices the last query saw, by ordinal (synthetic ones included). It does not enumerate
+  /// the drivers again.
+  std::vector<DeviceInfo> Devices();
+
  private:
   using JoystickValue = std::pair<uint16_t, uint16_t>;
   /// Re-enumerates every driver and notifies the assignment when the set
@@ -156,5 +164,11 @@ class InputSystem : public system::IInputSystem {
 /// Create a default InputSystem with SDL + MnK + NOP drivers.
 /// In tool mode, only the NOP driver is added.
 std::unique_ptr<InputSystem> CreateDefaultInputSystem(bool tool_mode);
+
+/// Sets an SDL hint (SDL_SetHint) for the SDL input driver, such as SDL_JOYSTICK_RAWINPUT. The
+/// joystick backend hints are read when the driver starts SDL's gamepad subsystem, so set them
+/// before the window is attached. An environment variable of the same name wins over it. False
+/// when SDL refused it (that environment variable set).
+bool SetSdlInputHint(const char* name, const char* value);
 
 }  // namespace rex::input

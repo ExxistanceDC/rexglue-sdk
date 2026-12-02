@@ -60,6 +60,14 @@ class InputDriver {
   virtual X_RESULT SetDevicePadEffects(DeviceId /*id*/, const PadEffects& /*effects*/) {
     return X_ERROR_FUNCTION_FAILED;
   }
+  /// Runs the trigger motors (an Xbox One / Series pad's) at `left` / `right` (0-65535) for
+  /// `duration_ms`, independently of the guest's rumble; each call replaces the previous one and
+  /// zeros stop them. X_ERROR_FUNCTION_FAILED where the device, or the way it is connected, has
+  /// no trigger motors the driver can reach.
+  virtual X_RESULT SetDeviceTriggerRumble(DeviceId /*id*/, uint16_t /*left*/, uint16_t /*right*/,
+                                          uint32_t /*duration_ms*/) {
+    return X_ERROR_FUNCTION_FAILED;
+  }
 
   virtual void OnWindowAvailable(rex::ui::Window* /*window*/) {}
 

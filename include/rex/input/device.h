@@ -40,6 +40,15 @@ enum class PadType : uint8_t {
   kGameCube,
 };
 
+/// How a device reaches the PC, as far as its driver can tell. SDL reports wired / wireless; a
+/// Bluetooth device is recognised by its device path.
+enum class Connection : uint8_t {
+  kUnknown = 0,
+  kWired,
+  kWireless,
+  kBluetooth,
+};
+
 struct DeviceInfo {
   DeviceId id = DeviceId::kInvalid;
   uint32_t ordinal = 0;  // connection order, assigned by InputSystem
@@ -50,6 +59,15 @@ struct DeviceInfo {
   PadType pad_type = PadType::kUnknown;
   uint16_t vendor = 0;   // USB vendor id, 0 when unknown
   uint16_t product = 0;  // USB product id, 0 when unknown
+  // The SDL driver's view of the device: the joystick backend that opened it ("XInput",
+  // "RawInput", "HIDAPI", "WGI", "GameInput", "Virtual", ...; empty for other drivers), its device
+  // path (empty when unknown), the connection, and the motors SDL can drive (its capability
+  // properties; trigger_rumble = an Xbox One / Series pad's trigger motors).
+  std::string backend;
+  std::string path;
+  Connection connection = Connection::kUnknown;
+  bool rumble = false;
+  bool trigger_rumble = false;
 };
 
 }  // namespace rex::input

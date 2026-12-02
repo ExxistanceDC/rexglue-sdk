@@ -14,6 +14,7 @@
 #include <atomic>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include <rex/input/input_driver.h>
@@ -42,6 +43,8 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener 
   X_RESULT GetDeviceKeystroke(DeviceId id, uint32_t flags,
                               X_INPUT_KEYSTROKE* out_keystroke) override;
   X_RESULT SetDevicePadEffects(DeviceId id, const PadEffects& effects) override;
+  X_RESULT SetDeviceTriggerRumble(DeviceId id, uint16_t left, uint16_t right,
+                                  uint32_t duration_ms) override;
   void OnWindowAvailable(rex::ui::Window* window) override;
 
  private:
@@ -83,6 +86,11 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener 
     uint32_t focus_seen = 0;       // focus_count_ when they were
     uint8_t rumble_low = 0, rumble_high = 0;  // the guest's rumble, as SDL holds it
     uint64_t rumble_ms = 0;
+
+    // Read once when the pad is opened (DeviceInfo's backend, path; Bluetooth from the path).
+    std::string backend;
+    std::string path;
+    bool bluetooth = false;
   };
 
   // WindowListener

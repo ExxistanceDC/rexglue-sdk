@@ -236,6 +236,19 @@ X_RESULT InputSystem::SetPadEffects(DeviceId id, const PadEffects& effects) {
   return driver ? driver->SetDevicePadEffects(id, effects) : X_ERROR_DEVICE_NOT_CONNECTED;
 }
 
+X_RESULT InputSystem::SetTriggerRumble(DeviceId id, uint16_t left, uint16_t right,
+                                       uint32_t duration_ms) {
+  std::lock_guard lock(mutex_);
+  auto* driver = DriverForDevice(id);
+  return driver ? driver->SetDeviceTriggerRumble(id, left, right, duration_ms)
+                : X_ERROR_DEVICE_NOT_CONNECTED;
+}
+
+std::vector<DeviceInfo> InputSystem::Devices() {
+  std::lock_guard lock(mutex_);
+  return devices_;
+}
+
 X_RESULT InputSystem::GetCapabilities(uint32_t user_index, uint32_t flags,
                                       X_INPUT_CAPABILITIES* out_caps) {
   SCOPE_profile_cpu_f("hid");
@@ -695,6 +708,16 @@ std::unique_ptr<InputSystem> CreateDefaultInputSystem(bool tool_mode) {
   input->AddDriver(std::make_unique<nop::NopInputDriver>(nullptr, nop_index));
   input->SetDeviceAssignment(std::make_unique<SlotAssignment>());
   return input;
+}
+
+bool SetSdlInputHint(const char* name, const char* value) {
+  if (!SDL_SetHint(name, value)) {
+    REXLOG_WARN("SDL input: hint {} = {} not set: {}", name ? name : "?", value ? value : "?",
+                SDL_GetError());
+    return false;
+  }
+  REXLOG_INFO("SDL input: hint {} = {}", name, value ? value : "(default)");
+  return true;
 }
 
 }  // namespace rex::input
