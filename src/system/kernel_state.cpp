@@ -789,10 +789,23 @@ object_ref<UserModule> KernelState::LoadUserModule(const std::string_view raw_na
       } else {
         auto* xex = module->xex_module();
         const auto* image_info = get_image_info();
+        // A loaded XEX whose image is smaller than the one the DLL was built for, at the same base,
+        // is accepted: the same code laid out in less reserved space (a print whose executable has a
+        // title update's code built in declares the unpatched module's smaller size). Everything the
+        // DLL addresses lies inside the XEX's sections; its function table follows the DLL's image.
+        if (image_info && image_info->image_base == xex->base_address() &&
+            image_info->image_size > xex->image_size()) {
+          REXSYS_INFO(
+              "Recompiled module '{}' was built for a larger image than the loaded XEX's "
+              "(DLL image={:08X}-{:08X}, XEX image={:08X}-{:08X}): accepted",
+              recomp->pe_name, image_info->image_base,
+              image_info->image_base + image_info->image_size, xex->base_address(),
+              xex->base_address() + xex->image_size());
+        }
         if (!image_info) {
           REXSYS_ERROR("ReXModule_GetImageInfo returned null for '{}'", recomp->shared_lib_name);
         } else if (image_info->image_base != xex->base_address() ||
-                   image_info->image_size != xex->image_size()) {
+                   image_info->image_size < xex->image_size()) {
           REXSYS_ERROR(
               "Recompiled module '{}' layout does not match loaded XEX "
               "(DLL image={:08X}-{:08X}, XEX image={:08X}-{:08X})",
