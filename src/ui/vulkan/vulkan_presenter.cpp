@@ -27,6 +27,7 @@
 #include <rex/logging.h>
 #include <rex/math.h>
 #include <rex/platform.h>
+#include <rex/ui/vulkan/present_hook.h>
 #include <rex/ui/vulkan/presenter.h>
 #include <rex/ui/vulkan/util.h>
 
@@ -84,7 +85,34 @@ bool PresentVsync() {
   }
   return vsync.load(std::memory_order_relaxed);
 }
+
+std::atomic<VulkanPresentHook*> g_present_hook{nullptr};
+
+// The present hook wants the low latency mode on the swapchain now, and the device has it.
+bool LowLatencySwapchainWanted(const VulkanDevice* vulkan_device) {
+  VulkanPresentHook* const hook = GetVulkanPresentHook();
+  return hook && vulkan_device->low_latency_nv() && hook->LowLatencySwapchain();
+}
+
+void NotifySwapchainRetiring(VkSwapchainKHR swapchain) {
+  if (swapchain == VK_NULL_HANDLE) return;
+  if (VulkanPresentHook* const hook = GetVulkanPresentHook()) hook->SwapchainRetiring(swapchain);
+}
+
+// The present hook's lock over a low latency swapchain's acquire and present
+// (VulkanPresentHook::SwapchainMutex); none otherwise.
+std::unique_lock<std::mutex> LockSwapchainForHook(bool low_latency) {
+  VulkanPresentHook* const hook = low_latency ? GetVulkanPresentHook() : nullptr;
+  std::mutex* const mutex = hook ? hook->SwapchainMutex() : nullptr;
+  return mutex ? std::unique_lock<std::mutex>(*mutex) : std::unique_lock<std::mutex>();
+}
 }  // namespace
+
+void SetVulkanPresentHook(VulkanPresentHook* hook) {
+  g_present_hook.store(hook, std::memory_order_release);
+}
+
+VulkanPresentHook* GetVulkanPresentHook() { return g_present_hook.load(std::memory_order_acquire); }
 
 #if defined(REX_HAS_FIDELITYFX_RUNTIME) && REX_HAS_FIDELITYFX_RUNTIME
 namespace {
@@ -795,15 +823,19 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_su
   // The retirement or destruction of the swapchain here will also cause
   // awaiting completion of the usage of the swapchain and the surface on the
   // GPU.
+  // The present hook's low latency mode (present_hook.h), where the device has it.
+  paint_context_.swapchain_low_latency = LowLatencySwapchainWanted(vulkan_device_);
   if (paint_context_.vulkan_surface != VK_NULL_HANDLE) {
     VkSwapchainKHR old_swapchain = paint_context_.PrepareForSwapchainRetirement();
+    NotifySwapchainRetiring(old_swapchain);
     bool surface_unusable;
     paint_context_.swapchain_vsync = PresentVsync();
     paint_context_.swapchain = PaintContext::CreateSwapchainForVulkanSurface(
         vulkan_device_, paint_context_.vulkan_surface, new_surface_width, new_surface_height,
         old_swapchain, paint_context_.present_queue_family, new_swapchain_format,
         paint_context_.swapchain_extent, paint_context_.swapchain_is_fifo, surface_unusable,
-        paint_context_.swapchain_vsync, hdr10_wanted, new_swapchain_hdr10, surface_offers_hdr10);
+        paint_context_.swapchain_vsync, hdr10_wanted, new_swapchain_hdr10, surface_offers_hdr10,
+        paint_context_.swapchain_low_latency);
     // Destroy the old swapchain that may be retired now.
     if (old_swapchain != VK_NULL_HANDLE) {
       dfn.vkDestroySwapchainKHR(device, old_swapchain, nullptr);
@@ -909,7 +941,8 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_su
         vulkan_device_, paint_context_.vulkan_surface, new_surface_width, new_surface_height,
         VK_NULL_HANDLE, paint_context_.present_queue_family, new_swapchain_format,
         paint_context_.swapchain_extent, paint_context_.swapchain_is_fifo, surface_unusable,
-        paint_context_.swapchain_vsync, hdr10_wanted, new_swapchain_hdr10, surface_offers_hdr10);
+        paint_context_.swapchain_vsync, hdr10_wanted, new_swapchain_hdr10, surface_offers_hdr10,
+        paint_context_.swapchain_low_latency);
     if (paint_context_.swapchain == VK_NULL_HANDLE) {
       // Failed to create the swapchain for the new Vulkan surface - destroy the
       // Vulkan surface.
@@ -919,6 +952,15 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_su
                               : SurfacePaintConnectResult::kFailure;
     }
     // Successfully attached (at least for now).
+  }
+
+  // The present hook: the new swapchain; its present IDs start again.
+  paint_context_.swapchain_next_present_id = 1;
+  paint_context_.last_presented_mailbox = UINT32_MAX;
+  paint_context_.last_presented_frame_id = 0;
+  if (VulkanPresentHook* const hook = GetVulkanPresentHook()) {
+    hook->SwapchainCreated(*vulkan_device_, paint_context_.swapchain,
+                           paint_context_.swapchain_low_latency);
   }
 
   // HDR10: the swapchain's mode, and what the surface offers (surface_hdr10 for the host, which
@@ -1261,7 +1303,7 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
     const VulkanDevice* vulkan_device, VkSurfaceKHR surface, uint32_t width, uint32_t height,
     VkSwapchainKHR old_swapchain, uint32_t& present_queue_family_out, VkFormat& image_format_out,
     VkExtent2D& image_extent_out, bool& is_fifo_out, bool& ui_surface_unusable_out, bool vsync,
-    bool hdr10, bool& hdr10_out, bool& surface_offers_hdr10_out) {
+    bool hdr10, bool& hdr10_out, bool& surface_offers_hdr10_out, bool low_latency) {
   ui_surface_unusable_out = false;
   hdr10_out = false;
   surface_offers_hdr10_out = false;
@@ -1545,6 +1587,14 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
   swapchain_create_info.presentMode = ChoosePresentMode(vsync, present_modes);
   swapchain_create_info.clipped = VK_TRUE;
   swapchain_create_info.oldSwapchain = old_swapchain;
+  // The present hook's low latency mode (VK_NV_low_latency2; the caller checked the device has it).
+  VkSwapchainLatencyCreateInfoNV latency_create_info = {
+      VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV};
+  latency_create_info.latencyModeEnable = VK_TRUE;
+  if (low_latency) {
+    latency_create_info.pNext = swapchain_create_info.pNext;
+    swapchain_create_info.pNext = &latency_create_info;
+  }
   VkSwapchainKHR swapchain;
   VkResult swapchain_create_result =
       dfn.vkCreateSwapchainKHR(device, &swapchain_create_info, nullptr, &swapchain);
@@ -1566,10 +1616,10 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
   }
   REXLOG_INFO(
       "VulkanPresenter: Created {}x{} swapchain with format {}, color space "
-      "{}, presentation mode {}",
+      "{}, presentation mode {}{}",
       swapchain_create_info.imageExtent.width, swapchain_create_info.imageExtent.height,
       uint32_t(swapchain_create_info.imageFormat), uint32_t(swapchain_create_info.imageColorSpace),
-      uint32_t(swapchain_create_info.presentMode));
+      uint32_t(swapchain_create_info.presentMode), low_latency ? ", low latency mode" : "");
 
   present_queue_family_out = queue_family_index_present;
   image_format_out = swapchain_create_info.imageFormat;
@@ -1603,6 +1653,7 @@ VkSwapchainKHR VulkanPresenter::PaintContext::PrepareForSwapchainRetirement() {
 void VulkanPresenter::PaintContext::DestroySwapchainAndVulkanSurface() {
   VkSwapchainKHR old_swapchain = PrepareForSwapchainRetirement();
   if (old_swapchain != VK_NULL_HANDLE) {
+    NotifySwapchainRetiring(old_swapchain);
     vulkan_device->functions().vkDestroySwapchainKHR(vulkan_device->device(), old_swapchain,
                                                      nullptr);
   }
@@ -1747,6 +1798,10 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
   if (PresentVsync() != paint_context_.swapchain_vsync) {
     return PaintResult::kNotPresentedConnectionOutdated;
   }
+  // The present hook's low latency mode turned on or off: likewise.
+  if (LowLatencySwapchainWanted(vulkan_device_) != paint_context_.swapchain_low_latency) {
+    return PaintResult::kNotPresentedConnectionOutdated;
+  }
   // The window moved to another display, or the displays changed (RequestSurfaceHdr10Recheck): the
   // surface's HDR10 answer is found again - only then, not at every paint.
   if (surface_hdr10_recheck_.load(std::memory_order_relaxed) &&
@@ -1808,9 +1863,14 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
 
   VkSemaphore acquire_semaphore = paint_submission.acquire_semaphore();
   uint32_t swapchain_image_index;
-  VkResult acquire_result =
-      dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
-                                VK_NULL_HANDLE, &swapchain_image_index);
+  VkResult acquire_result;
+  {
+    const std::unique_lock<std::mutex> hook_lock =
+        LockSwapchainForHook(paint_context_.swapchain_low_latency);
+    acquire_result =
+        dfn.vkAcquireNextImageKHR(device, paint_context_.swapchain, UINT64_MAX, acquire_semaphore,
+                                  VK_NULL_HANDLE, &swapchain_image_index);
+  }
   switch (acquire_result) {
     case VK_SUCCESS:
     case VK_SUBOPTIMAL_KHR:
@@ -1870,6 +1930,8 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
   GuestOutputProperties guest_output_properties;
   GuestOutputPaintConfig guest_output_paint_config;
   std::shared_ptr<GuestOutputImage> guest_output_image;
+  // The present hook's view of this present (present_hook.h).
+  VulkanPresentHook::Present hook_present;
   {
     uint32_t guest_output_mailbox_index;
     std::unique_lock<std::mutex> guest_output_consumer_lock(ConsumeGuestOutput(
@@ -1877,6 +1939,14 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
     if (guest_output_mailbox_index != UINT32_MAX) {
       assert_true(guest_output_images_[guest_output_mailbox_index].ever_successfully_refreshed);
       guest_output_image = guest_output_images_[guest_output_mailbox_index].image;
+    }
+    if (guest_output_image) {
+      hook_present.frame_id = guest_output_properties.frame_id;
+      hook_present.new_frame =
+          guest_output_mailbox_index != paint_context_.last_presented_mailbox ||
+          guest_output_properties.frame_id != paint_context_.last_presented_frame_id;
+      paint_context_.last_presented_mailbox = guest_output_mailbox_index;
+      paint_context_.last_presented_frame_id = guest_output_properties.frame_id;
     }
     // Incremented the reference count of the guest output image - safe to leave
     // the consumer critical section now as everything here either will be using
@@ -2477,12 +2547,29 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
   present_info.pSwapchains = &paint_context_.swapchain;
   present_info.pImageIndices = &swapchain_image_index;
   present_info.pResults = nullptr;
+  // The present hook (present_hook.h): on a low latency swapchain each present has an ID of its
+  // own (VK_KHR_present_id), as VK_NV_low_latency2 wants.
+  VulkanPresentHook* const hook = GetVulkanPresentHook();
+  hook_present.swapchain = paint_context_.swapchain;
+  hook_present.low_latency = paint_context_.swapchain_low_latency;
+  hook_present.ui_drawers = execute_ui_drawers;
+  VkPresentIdKHR present_id_info = {VK_STRUCTURE_TYPE_PRESENT_ID_KHR};
+  if (paint_context_.swapchain_low_latency) {
+    hook_present.present_id = paint_context_.swapchain_next_present_id++;
+    present_id_info.swapchainCount = 1;
+    present_id_info.pPresentIds = &hook_present.present_id;
+    present_info.pNext = &present_id_info;
+  }
+  if (hook) hook->BeforePresent(hook_present);
   VkResult present_result;
   {
+    const std::unique_lock<std::mutex> hook_lock =
+        LockSwapchainForHook(paint_context_.swapchain_low_latency);
     const VulkanDevice::Queue::Acquisition queue_acquisition =
         vulkan_device_->AcquireQueue(paint_context_.present_queue_family, 0);
     present_result = dfn.vkQueuePresentKHR(queue_acquisition.queue(), &present_info);
   }
+  if (hook) hook->AfterPresent(hook_present, present_result);
   switch (present_result) {
     case VK_SUCCESS:
       return PaintResult::kPresented;

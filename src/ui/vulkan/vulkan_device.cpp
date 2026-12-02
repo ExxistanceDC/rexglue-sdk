@@ -24,6 +24,7 @@
 #include <rex/test_switches.h>
 #include <rex/ui/vulkan/device.h>
 #include <rex/ui/vulkan/host_extensions.h>
+#include <rex/ui/vulkan/present_hook.h>
 
 REXCVAR_DEFINE_BOOL(vulkan_require_fragment_stores_and_atomics, true, "UI/Vulkan",
                     "Deprecated and ignored for parity; fragmentStoresAndAtomics is always "
@@ -287,6 +288,17 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     requested_extensions.emplace(host_extension_names[i], &host_extension_enabled[i]);
   }
 
+  // A present hook's low latency mode (present_hook.h): VK_NV_low_latency2 and the
+  // VK_KHR_present_id it depends on, both or neither (requested below once the device is known to
+  // offer both).
+  bool ext_KHR_present_id = false;
+  bool ext_NV_low_latency2 = false;
+  const bool low_latency_wanted = with_gpu_emulation && with_swapchain &&
+                                  REXCVAR_GET(vulkan_enable_all_features) &&
+                                  properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0) &&
+                                  GetVulkanPresentHook() &&
+                                  GetVulkanPresentHook()->WantsLowLatencyNv();
+
   std::vector<const char*> enabled_extensions;
   {
     uint32_t supported_extension_count = 0;
@@ -306,6 +318,18 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         return nullptr;
       }
       assert_true(supported_extension_count == supported_extensions.size());
+      if (low_latency_wanted) {
+        auto offered = [&supported_extensions](const char* name) {
+          return std::any_of(supported_extensions.cbegin(), supported_extensions.cend(),
+                             [name](const VkExtensionProperties& e) {
+                               return std::strcmp(e.extensionName, name) == 0;
+                             });
+        };
+        if (offered("VK_KHR_present_id") && offered("VK_NV_low_latency2")) {
+          requested_extensions.emplace("VK_KHR_present_id", &ext_KHR_present_id);
+          requested_extensions.emplace("VK_NV_low_latency2", &ext_NV_low_latency2);
+        }
+      }
       for (const VkExtensionProperties& supported_extension : supported_extensions) {
         const auto requested_extension_it =
             requested_extensions.find(supported_extension.extensionName);
@@ -325,6 +349,13 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     const auto it = requested_extensions.find(name);
     if (it != requested_extensions.cend() && *it->second) device->host_extensions_.push_back(name);
   }
+  // (Either may have been requested first by the host's own list: its flag then holds the answer.)
+  const auto extension_enabled = [&requested_extensions](const char* name) {
+    const auto it = requested_extensions.find(name);
+    return it != requested_extensions.cend() && *it->second;
+  };
+  ext_KHR_present_id = extension_enabled("VK_KHR_present_id");
+  ext_NV_low_latency2 = extension_enabled("VK_NV_low_latency2");
 
   if (with_swapchain && !device->extensions_.ext_KHR_swapchain) {
     REXLOG_WARN("Vulkan device '{}' doesn't support swapchains", properties.deviceName);
@@ -395,6 +426,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceRobustness2FeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT>
       features_EXT_robustness2;
+  VulkanFeatures<VkPhysicalDevicePresentIdFeaturesKHR,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR>
+      features_KHR_present_id;
 
   if (get_physical_device_properties2_supported) {
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
@@ -451,8 +485,13 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     if (device->extensions_.ext_EXT_robustness2) {
       features_EXT_robustness2.Link(supported_features_2, device_create_info);
     }
+    if (ext_KHR_present_id) {
+      features_KHR_present_id.Link(supported_features_2, device_create_info);
+    }
     ifn.vkGetPhysicalDeviceProperties2(physical_device, &properties_2);
     ifn.vkGetPhysicalDeviceFeatures2(physical_device, &supported_features_2);
+    // Present IDs (VkPresentIdKHR) for the low latency mode's presents.
+    features_KHR_present_id.enabled.presentId = features_KHR_present_id.supported.presentId;
   }
 
   uint32_t queue_family_count = 0;
@@ -855,6 +894,16 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       enable_all(features_KHR_fragment_shader_barycentric);
     }
     REXLOG_INFO("* every supported feature (vulkan_enable_all_features)");
+  }
+
+  // The present hook's low latency mode: the extension, present IDs and timeline semaphores (the
+  // driver's sleep signals one).
+  device->low_latency_nv_ = ext_NV_low_latency2 && ext_KHR_present_id &&
+                            features_KHR_present_id.enabled.presentId &&
+                            features_1_2.enabled.timelineSemaphore;
+  if (low_latency_wanted) {
+    REXLOG_INFO("* VK_NV_low_latency2 {}", device->low_latency_nv_ ? "enabled (with present IDs)"
+                                                                    : "not offered by the device");
   }
 
 #undef XE_UI_VULKAN_LIMIT

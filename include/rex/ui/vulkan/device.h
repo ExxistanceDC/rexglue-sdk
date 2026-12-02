@@ -218,6 +218,9 @@ class VulkanDevice {
   const Extensions& extensions() const { return extensions_; }
   // The host's extensions (host_extensions.h) enabled on this device: those the device offers.
   const std::vector<std::string>& host_extensions() const { return host_extensions_; }
+  // VK_NV_low_latency2 and VK_KHR_present_id enabled, with the presentId and timelineSemaphore
+  // features (a present hook asked for them, present_hook.h).
+  bool low_latency_nv() const { return low_latency_nv_; }
 
   VkDevice device() const { return device_; }
 
@@ -315,6 +318,7 @@ class VulkanDevice {
   Properties properties_;
   Extensions extensions_;
   std::vector<std::string> host_extensions_;
+  bool low_latency_nv_ = false;
 
   VkDevice device_ = nullptr;
 

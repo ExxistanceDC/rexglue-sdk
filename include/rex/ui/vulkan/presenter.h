@@ -376,7 +376,7 @@ class VulkanPresenter final : public Presenter {
         VkSwapchainKHR old_swapchain, uint32_t& present_queue_family_out,
         VkFormat& image_format_out, VkExtent2D& image_extent_out, bool& is_fifo_out,
         bool& ui_surface_unusable_out, bool vsync, bool hdr10, bool& hdr10_out,
-        bool& surface_offers_hdr10_out);
+        bool& surface_offers_hdr10_out, bool low_latency = false);
     // The surface's HDR10 format (a 10-bit format in VK_COLOR_SPACE_HDR10_ST2084_EXT, the guest
     // output's A2B10G10R10 first) among its formats, or nullptr where it offers none.
     static const VkSurfaceFormatKHR* FindHdr10SurfaceFormat(
@@ -449,6 +449,13 @@ class VulkanPresenter final : public Presenter {
     bool surface_offers_hdr10 = false;
     // The HDR metadata last given to the HDR10 swapchain (MaxCLL, MaxFALL; 0: none yet).
     float swapchain_hdr10_metadata[2] = {};
+    // The present hook's low latency mode (present_hook.h): the swapchain was made with it (a
+    // change of the hook's wish makes it again); its presents' next VkPresentIdKHR.
+    bool swapchain_low_latency = false;
+    uint64_t swapchain_next_present_id = 1;
+    // The guest output last presented (VulkanPresentHook::Present::new_frame).
+    uint32_t last_presented_mailbox = UINT32_MAX;
+    uint64_t last_presented_frame_id = 0;
     std::vector<VkImage> swapchain_images;
     std::vector<SwapchainFramebuffer> swapchain_framebuffers;
   };

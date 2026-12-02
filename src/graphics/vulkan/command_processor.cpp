@@ -2445,15 +2445,20 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
   // format (A2B10G10R10) - copied in as it is, without the gamma ramp or FXAA (both are for the
   // guest's SDR frontbuffer), as the Direct3D 12 backend does.
   const bool hdr10 = from_observer && observer_source.hdr10;
+  // The observer's frame identity (GpuSwapSource::frame_id) for the presenter's hook, as the
+  // Direct3D 12 backend gives it (no HUD-less copy here).
+  const uint64_t frame_id = from_observer ? observer_source.frame_id : 0;
   presenter->RefreshGuestOutput(
       guest_output_width, guest_output_height, display_width, display_height,
       [this, presenter, guest_output_width, guest_output_height, frontbuffer_format,
        swap_texture_view, swap_post_effect, swap_source_needs_rb_swap, observer_image,
-       swap_texture_layout, hdr10](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
+       swap_texture_layout, hdr10,
+       frame_id](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
         // In case the swap command is the only one in the frame.
         if (!BeginSubmission(true)) {
           return false;
         }
+        presenter->SetGuestOutputFrameFromRefresher(frame_id, false);
         // An observer's image: its writes (earlier submissions on this queue) made visible to
         // the reads below; it stays in its layout.
         if (observer_image != VK_NULL_HANDLE) {
