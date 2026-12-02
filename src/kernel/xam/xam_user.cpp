@@ -725,11 +725,24 @@ u32 XamSessionRefObjByHandle_entry(u32 handle, mapped_u32 obj_ptr) {
   return X_ERROR_SUCCESS;
 }
 
+// The user index signed in with an XUID: only user 0 can be (as in XamUserGetXUID).
+u32 XamUserGetIndexFromXUID_entry(u64 xuid, u32 flags, mapped_u32 index_ptr) {
+  const auto& user_profile = REX_KERNEL_STATE()->user_profile();
+  if (!user_profile || !xuid || user_profile->xuid() != xuid) {
+    return X_E_NO_SUCH_USER;
+  }
+  if (index_ptr) {
+    *index_ptr = 0;
+  }
+  return X_E_SUCCESS;
+}
+
 }  // namespace xam
 }  // namespace kernel
 }  // namespace rex
 
 REX_EXPORT(__imp__XamUserGetXUID, rex::kernel::xam::XamUserGetXUID_entry)
+REX_EXPORT(__imp__XamUserGetIndexFromXUID, rex::kernel::xam::XamUserGetIndexFromXUID_entry)
 REX_EXPORT(__imp__XamUserGetSigninState, rex::kernel::xam::XamUserGetSigninState_entry)
 REX_EXPORT(__imp__XamUserGetSigninInfo, rex::kernel::xam::XamUserGetSigninInfo_entry)
 REX_EXPORT(__imp__XamUserGetName, rex::kernel::xam::XamUserGetName_entry)
@@ -765,12 +778,11 @@ REX_EXPORT_STUB(__imp__XamUserCreateStatsEnumerator);
 REX_EXPORT_STUB(__imp__XamUserCreateTitlesPlayedEnumerator);
 REX_EXPORT_STUB(__imp__XamUserFlushLogonQueue);
 REX_EXPORT_STUB(__imp__XamUserGetAge);
-REX_EXPORT_STUB(__imp__XamUserGetAgeGroup);
-REX_EXPORT_STUB(__imp__XamUserGetCachedUserFlags);
+REX_EXPORT_STUB_RETURN(__imp__XamUserGetAgeGroup, X_ERROR_FUNCTION_FAILED);
+REX_EXPORT_STUB_RETURN(__imp__XamUserGetCachedUserFlags, 0);  // no flags
 REX_EXPORT_STUB(__imp__XamUserGetDeviceId);
-REX_EXPORT_STUB(__imp__XamUserGetIndexFromXUID);
-REX_EXPORT_STUB(__imp__XamUserGetMembershipTierFromXUID);
-REX_EXPORT_STUB(__imp__XamUserGetOnlineCountryFromXUID);
+REX_EXPORT_STUB_RETURN(__imp__XamUserGetMembershipTierFromXUID, 0);  // a value: no tier
+REX_EXPORT_STUB_RETURN(__imp__XamUserGetOnlineCountryFromXUID, 0);  // a value: no country
 REX_EXPORT_STUB(__imp__XamUserGetOnlineLanguageFromXUID);
 REX_EXPORT_STUB(__imp__XamUserGetOnlineXUIDFromOfflineXUID);
 REX_EXPORT_STUB(__imp__XamUserGetReportingInfo);
@@ -794,9 +806,9 @@ REX_EXPORT_STUB(__imp__XamUserLogon);
 REX_EXPORT_STUB(__imp__XamUserLogonEx);
 REX_EXPORT_STUB(__imp__XamUserLookupDevice);
 REX_EXPORT_STUB(__imp__XamUserNuiBind);
-REX_EXPORT_STUB(__imp__XamUserNuiEnableBiometric);
-REX_EXPORT_STUB(__imp__XamUserNuiGetEnrollmentIndex);
-REX_EXPORT_STUB(__imp__XamUserNuiGetUserIndex);
+REX_EXPORT_STUB_RETURN(__imp__XamUserNuiEnableBiometric, X_E_DEVICE_NOT_CONNECTED);
+REX_EXPORT_STUB_RETURN(__imp__XamUserNuiGetEnrollmentIndex, X_E_DEVICE_NOT_CONNECTED);
+REX_EXPORT_STUB_RETURN(__imp__XamUserNuiGetUserIndex, X_E_DEVICE_NOT_CONNECTED);
 REX_EXPORT_STUB(__imp__XamUserNuiGetUserIndexForBind);
 REX_EXPORT_STUB(__imp__XamUserNuiGetUserIndexForSignin);
 REX_EXPORT_STUB(__imp__XamUserNuiIsBiometricEnabled);

@@ -12,6 +12,8 @@
 // Disable warnings about unused parameters for kernel functions
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
+#include <atomic>
+
 #include <rex/kernel/xam/private.h>
 #include <rex/logging.h>
 #include <rex/hook.h>
@@ -44,6 +46,16 @@ u32 XamVoiceHeadsetPresent_entry(mapped_void voice_ptr) {
   return 0;
 }
 
+// The Kinect library reports which users are idle to the microphone array (a few times a session,
+// looked up with XexGetProcedureAddress; the results are ignored). There is no array.
+u32 XamVoiceSetMicArrayIdleUsers_entry(u32 idle_mask, u32 unk) {
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true)) {
+    REXKRNL_DEBUG("XamVoiceSetMicArrayIdleUsers({:X}): no microphone array", uint32_t(idle_mask));
+  }
+  return X_E_DEVICE_NOT_CONNECTED;
+}
+
 }  // namespace xam
 }  // namespace kernel
 }  // namespace rex
@@ -52,19 +64,20 @@ REX_EXPORT(__imp__XamVoiceIsActiveProcess, rex::kernel::xam::XamVoiceIsActivePro
 REX_EXPORT(__imp__XamVoiceCreate, rex::kernel::xam::XamVoiceCreate_entry)
 REX_EXPORT(__imp__XamVoiceClose, rex::kernel::xam::XamVoiceClose_entry)
 REX_EXPORT(__imp__XamVoiceHeadsetPresent, rex::kernel::xam::XamVoiceHeadsetPresent_entry)
+REX_EXPORT(__imp__XamVoiceSetMicArrayIdleUsers,
+           rex::kernel::xam::XamVoiceSetMicArrayIdleUsers_entry)
 
 REX_EXPORT_STUB(__imp__XamMuteSound);
 REX_EXPORT_STUB(__imp__XamVoiceDisableMicArray);
 REX_EXPORT_STUB(__imp__XamVoiceGetBatteryStatus);
-REX_EXPORT_STUB(__imp__XamVoiceGetDirectionalData);
+REX_EXPORT_STUB_RETURN(__imp__XamVoiceGetDirectionalData, X_E_DEVICE_NOT_CONNECTED);
 REX_EXPORT_STUB(__imp__XamVoiceGetMicArrayAudio);
-REX_EXPORT_STUB(__imp__XamVoiceGetMicArrayAudioEx);
+REX_EXPORT_STUB_RETURN(__imp__XamVoiceGetMicArrayAudioEx, X_E_DEVICE_NOT_CONNECTED);
 REX_EXPORT_STUB(__imp__XamVoiceGetMicArrayFilenameDesc);
-REX_EXPORT_STUB(__imp__XamVoiceGetMicArrayStatus);
-REX_EXPORT_STUB(__imp__XamVoiceGetMicArrayUnderrunStatus);
+REX_EXPORT_STUB_RETURN(__imp__XamVoiceGetMicArrayStatus, X_E_DEVICE_NOT_CONNECTED);
+REX_EXPORT_STUB_RETURN(__imp__XamVoiceGetMicArrayUnderrunStatus, X_E_DEVICE_NOT_CONNECTED);
 REX_EXPORT_STUB(__imp__XamVoiceMuteMicArray);
 REX_EXPORT_STUB(__imp__XamVoiceRecordUserPrivileges);
 REX_EXPORT_STUB(__imp__XamVoiceSetAudioCaptureRoutine);
 REX_EXPORT_STUB(__imp__XamVoiceSetMicArrayBeamAngle);
-REX_EXPORT_STUB(__imp__XamVoiceSetMicArrayIdleUsers);
-REX_EXPORT_STUB(__imp__XamVoiceSubmitPacket);
+REX_EXPORT_STUB_RETURN(__imp__XamVoiceSubmitPacket, X_E_FAIL);

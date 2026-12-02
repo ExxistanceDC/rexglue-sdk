@@ -730,6 +730,42 @@ u32 NtReleaseMutant_entry(u32 mutant_handle, u32 unknown) {
   return result;
 }
 
+// A mutant in guest memory (KMUTANT, a dispatcher header first). Made at once, on the
+// initializing thread, so an initially owned mutant is owned by it; waits find it through the
+// header (XObject::GetNativeObject), as for KeInitializeSemaphore.
+void KeInitializeMutant_entry(ppc_ptr_t<X_DISPATCH_HEADER> mutant_ptr, u32 initial_owner) {
+  mutant_ptr->type = 2;  // MutantObject
+  mutant_ptr->signal_state = initial_owner ? 0 : 1;
+  const uint32_t wait_list = mutant_ptr.guest_address() + offsetof(X_DISPATCH_HEADER, wait_list_flink);
+  mutant_ptr->wait_list_flink = wait_list;
+  mutant_ptr->wait_list_blink = wait_list;
+  auto mutant = XObject::GetNativeObject<XMutant>(REX_KERNEL_STATE(), mutant_ptr, 2);
+  if (!mutant) {
+    assert_always();
+  }
+}
+
+// Returns the previous signal state (0: it was owned once, as by the releasing thread).
+u32 KeReleaseMutant_entry(ppc_ptr_t<X_DISPATCH_HEADER> mutant_ptr, u32 increment, u32 abandoned,
+                          u32 wait) {
+  auto mutant = XObject::GetNativeObject<XMutant>(REX_KERNEL_STATE(), mutant_ptr, 2);
+  if (!mutant) {
+    assert_always();
+    return 0;
+  }
+  mutant->ReleaseMutant(increment, abandoned != 0, wait != 0);
+  return 0;
+}
+
+// The floating-point state belongs to the host thread running the guest one; nothing to save.
+u32 KeSaveFloatingPointState_entry(u32 state_ptr) {
+  return X_STATUS_SUCCESS;
+}
+
+u32 KeRestoreFloatingPointState_entry(u32 state_ptr) {
+  return X_STATUS_SUCCESS;
+}
+
 u32 NtCreateTimer_entry(mapped_u32 handle_ptr, mapped_void obj_attributes_ptr, u32 timer_type) {
   // timer_type = NotificationTimer (0) or SynchronizationTimer (1)
 
@@ -1409,7 +1445,6 @@ REX_EXPORT_STUB(__imp__KeInsertByKeyDeviceQueue);
 REX_EXPORT_STUB(__imp__KeInsertDeviceQueue);
 REX_EXPORT_STUB(__imp__KeInsertHeadQueue);
 REX_EXPORT_STUB(__imp__KeInsertQueue);
-REX_EXPORT_STUB(__imp__KeReleaseMutant);
 REX_EXPORT_STUB(__imp__KeRemoveByKeyDeviceQueue);
 REX_EXPORT_STUB(__imp__KeRemoveDeviceQueue);
 REX_EXPORT_STUB(__imp__KeRemoveEntryDeviceQueue);
@@ -1468,6 +1503,11 @@ REX_EXPORT(__imp__NtCreateSemaphore, rex::kernel::xboxkrnl::NtCreateSemaphore_en
 REX_EXPORT(__imp__NtReleaseSemaphore, rex::kernel::xboxkrnl::NtReleaseSemaphore_entry)
 REX_EXPORT(__imp__NtCreateMutant, rex::kernel::xboxkrnl::NtCreateMutant_entry)
 REX_EXPORT(__imp__NtReleaseMutant, rex::kernel::xboxkrnl::NtReleaseMutant_entry)
+REX_EXPORT(__imp__KeInitializeMutant, rex::kernel::xboxkrnl::KeInitializeMutant_entry)
+REX_EXPORT(__imp__KeReleaseMutant, rex::kernel::xboxkrnl::KeReleaseMutant_entry)
+REX_EXPORT(__imp__KeSaveFloatingPointState, rex::kernel::xboxkrnl::KeSaveFloatingPointState_entry)
+REX_EXPORT(__imp__KeRestoreFloatingPointState,
+           rex::kernel::xboxkrnl::KeRestoreFloatingPointState_entry)
 REX_EXPORT(__imp__NtCreateTimer, rex::kernel::xboxkrnl::NtCreateTimer_entry)
 REX_EXPORT(__imp__NtSetTimerEx, rex::kernel::xboxkrnl::NtSetTimerEx_entry)
 REX_EXPORT(__imp__NtCancelTimer, rex::kernel::xboxkrnl::NtCancelTimer_entry)
@@ -1516,7 +1556,9 @@ REX_EXPORT(__imp__InterlockedFlushSList, rex::kernel::xboxkrnl::InterlockedFlush
 REX_EXPORT_STUB(__imp__KeAlertResumeThread);
 REX_EXPORT_STUB(__imp__KeAlertThread);
 REX_EXPORT_STUB(__imp__KeBoostPriorityThread);
-REX_EXPORT_STUB(__imp__KeCancelTimer);
+// Guest timer objects (KTIMER) are not supported (XObject::GetNativeObject); NtCreateTimer ones
+// are. FALSE: the timer was not set.
+REX_EXPORT_STUB_RETURN(__imp__KeCancelTimer, 0);
 REX_EXPORT_STUB(__imp__KeConnectInterrupt);
 REX_EXPORT_STUB(__imp__KeContextFromKframes);
 REX_EXPORT_STUB(__imp__KeContextToKframes);
@@ -1529,23 +1571,20 @@ REX_EXPORT_STUB(__imp__KeFlushUserModeCurrentTb);
 REX_EXPORT_STUB(__imp__KeFlushUserModeTb);
 REX_EXPORT_STUB(__imp__KeInitializeDeviceQueue);
 REX_EXPORT_STUB(__imp__KeInitializeInterrupt);
-REX_EXPORT_STUB(__imp__KeInitializeMutant);
 REX_EXPORT_STUB(__imp__KeInitializeQueue);
 // REX_EXPORT_STUB(__imp__KeInitializeTimerEx); -- implemented below
 REX_EXPORT_STUB(__imp__KeIpiGenericCall);
 REX_EXPORT_STUB(__imp__KeQueryBackgroundProcessors);
 REX_EXPORT_STUB(__imp__KeQueryInterruptTime);
 REX_EXPORT_STUB(__imp__KeRegisterDriverNotification);
-REX_EXPORT_STUB(__imp__KeRestoreFloatingPointState);
 REX_EXPORT_STUB(__imp__KeRestoreVectorUnitState);
 REX_EXPORT_STUB(__imp__KeRetireDpcList);
 REX_EXPORT_STUB(__imp__KeRundownQueue);
-REX_EXPORT_STUB(__imp__KeSaveFloatingPointState);
 REX_EXPORT_STUB(__imp__KeSaveVectorUnitState);
 REX_EXPORT_STUB(__imp__KeSetBackgroundProcessors);
 REX_EXPORT_STUB(__imp__KeSetPriorityClassThread);
 REX_EXPORT_STUB(__imp__KeSetPriorityThread);
-REX_EXPORT_STUB(__imp__KeSetTimer);
+REX_EXPORT_STUB_RETURN(__imp__KeSetTimer, 0);  // FALSE: not set before (see KeCancelTimer)
 REX_EXPORT_STUB(__imp__KeSetTimerEx);
 REX_EXPORT_STUB(__imp__KeStallExecutionProcessor);
 REX_EXPORT_STUB(__imp__KeSweepDcacheRange);

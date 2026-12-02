@@ -643,6 +643,33 @@ u32 NetDll_setsockopt_entry(u32 caller, u32 socket_handle, u32 level, u32 optnam
   return XSUCCEEDED(status) ? 0 : -1;
 }
 
+// Integer options (SO_RCVBUF and the like), read from the host socket. Was a stub that returned
+// the caller argument (1), neither 0 nor SOCKET_ERROR: a title asking for SO_RCVBUF then stored an
+// uninitialized stack word as the buffer size.
+i32 NetDll_getsockopt_entry(u32 caller, u32 socket_handle, u32 level, u32 optname,
+                            mapped_u32 optval_ptr, mapped_u32 optlen_ptr) {
+  auto socket = REX_KERNEL_OBJECTS()->LookupObject<XSocket>(socket_handle);
+  if (!socket) {
+    // WSAENOTSOCK
+    XThread::SetLastError(0x2736);
+    return -1;
+  }
+  if (!optval_ptr || !optlen_ptr || uint32_t(*optlen_ptr) < 4) {
+    // WSAEFAULT
+    XThread::SetLastError(0x271E);
+    return -1;
+  }
+  int32_t value = 0;
+  if (XFAILED(socket->GetOption(level, optname, &value))) {
+    // WSAENOPROTOOPT
+    XThread::SetLastError(0x273A);
+    return -1;
+  }
+  *optval_ptr = static_cast<uint32_t>(value);
+  *optlen_ptr = 4;
+  return 0;
+}
+
 u32 NetDll_ioctlsocket_entry(u32 caller, u32 socket_handle, u32 cmd, mapped_void arg_ptr) {
   auto socket = REX_KERNEL_OBJECTS()->LookupObject<XSocket>(socket_handle);
   if (!socket) {
@@ -976,6 +1003,7 @@ REX_EXPORT(__imp__NetDll_socket, rex::kernel::xam::NetDll_socket_entry)
 REX_EXPORT(__imp__NetDll_closesocket, rex::kernel::xam::NetDll_closesocket_entry)
 REX_EXPORT(__imp__NetDll_shutdown, rex::kernel::xam::NetDll_shutdown_entry)
 REX_EXPORT(__imp__NetDll_setsockopt, rex::kernel::xam::NetDll_setsockopt_entry)
+REX_EXPORT(__imp__NetDll_getsockopt, rex::kernel::xam::NetDll_getsockopt_entry)
 REX_EXPORT(__imp__NetDll_ioctlsocket, rex::kernel::xam::NetDll_ioctlsocket_entry)
 REX_EXPORT(__imp__NetDll_bind, rex::kernel::xam::NetDll_bind_entry)
 REX_EXPORT(__imp__NetDll_connect, rex::kernel::xam::NetDll_connect_entry)
@@ -1003,12 +1031,12 @@ REX_EXPORT_STUB(__imp__NetDll_UpnpEventUnsubscribe);
 REX_EXPORT_STUB(__imp__NetDll_UpnpSearchCreate);
 REX_EXPORT_STUB(__imp__NetDll_UpnpSearchGetDevices);
 REX_EXPORT_STUB(__imp__NetDll_UpnpStartup);
-REX_EXPORT_STUB(__imp__NetDll_WSACancelOverlappedIO);
-REX_EXPORT_STUB(__imp__NetDll_WSAEventSelect);
-REX_EXPORT_STUB(__imp__NetDll_WSAGetOverlappedResult);
-REX_EXPORT_STUB(__imp__NetDll_WSARecv);
-REX_EXPORT_STUB(__imp__NetDll_WSASend);
-REX_EXPORT_STUB(__imp__NetDll_WSAStartupEx);
+REX_EXPORT_STUB_RETURN(__imp__NetDll_WSACancelOverlappedIO, -1);  // SOCKET_ERROR
+REX_EXPORT_STUB_RETURN(__imp__NetDll_WSAEventSelect, -1);  // SOCKET_ERROR
+REX_EXPORT_STUB_RETURN(__imp__NetDll_WSAGetOverlappedResult, 0);  // FALSE
+REX_EXPORT_STUB_RETURN(__imp__NetDll_WSARecv, -1);  // SOCKET_ERROR
+REX_EXPORT_STUB_RETURN(__imp__NetDll_WSASend, -1);  // SOCKET_ERROR
+REX_EXPORT_STUB_RETURN(__imp__NetDll_WSAStartupEx, 0x273D);  // WSAEOPNOTSUPP
 REX_EXPORT_STUB(__imp__NetDll_XHttpCloseHandle);
 REX_EXPORT_STUB(__imp__NetDll_XHttpConnect);
 REX_EXPORT_STUB(__imp__NetDll_XHttpCrackUrl);
@@ -1033,25 +1061,25 @@ REX_EXPORT_STUB(__imp__NetDll_XHttpSetStatusCallback);
 REX_EXPORT_STUB(__imp__NetDll_XHttpShutdown);
 REX_EXPORT_STUB(__imp__NetDll_XHttpStartup);
 REX_EXPORT_STUB(__imp__NetDll_XHttpWriteData);
-REX_EXPORT_STUB(__imp__NetDll_XNetConnect);
-REX_EXPORT_STUB(__imp__NetDll_XNetCreateKey);
+REX_EXPORT_STUB_RETURN(__imp__NetDll_XNetConnect, 0x273D);  // WSAEOPNOTSUPP
+REX_EXPORT_STUB_RETURN(__imp__NetDll_XNetCreateKey, 0x273D);  // WSAEOPNOTSUPP
 REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseLookup);
 REX_EXPORT_STUB(__imp__NetDll_XNetDnsReverseRelease);
 REX_EXPORT_STUB(__imp__NetDll_XNetGetBroadcastVersionStatus);
-REX_EXPORT_STUB(__imp__NetDll_XNetGetConnectStatus);
+REX_EXPORT_STUB_RETURN(__imp__NetDll_XNetGetConnectStatus, 3);  // XNET_CONNECT_STATUS_LOST
 REX_EXPORT_STUB(__imp__NetDll_XNetGetSystemLinkPort);
 REX_EXPORT_STUB(__imp__NetDll_XNetGetXnAddrPlatform);
 REX_EXPORT_STUB(__imp__NetDll_XNetInAddrToServer);
 REX_EXPORT_STUB(__imp__NetDll_XNetQosGetListenStats);
-REX_EXPORT_STUB(__imp__NetDll_XNetQosLookup);
-REX_EXPORT_STUB(__imp__NetDll_XNetRegisterKey);
+REX_EXPORT_STUB_RETURN(__imp__NetDll_XNetQosLookup, 0x273D);  // WSAEOPNOTSUPP
+REX_EXPORT_STUB_RETURN(__imp__NetDll_XNetRegisterKey, 0x273D);  // WSAEOPNOTSUPP
 REX_EXPORT_STUB(__imp__NetDll_XNetReplaceKey);
-REX_EXPORT_STUB(__imp__NetDll_XNetServerToInAddr);
+REX_EXPORT_STUB_RETURN(__imp__NetDll_XNetServerToInAddr, 0x273D);  // WSAEOPNOTSUPP
 REX_EXPORT_STUB(__imp__NetDll_XNetSetOpt);
-REX_EXPORT_STUB(__imp__NetDll_XNetStartupEx);
+REX_EXPORT_STUB_RETURN(__imp__NetDll_XNetStartupEx, 0x273D);  // WSAEOPNOTSUPP
 REX_EXPORT_STUB(__imp__NetDll_XNetTsAddrToInAddr);
-REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterInAddr);
-REX_EXPORT_STUB(__imp__NetDll_XNetUnregisterKey);
+REX_EXPORT_STUB_RETURN(__imp__NetDll_XNetUnregisterInAddr, 0x273D);  // WSAEOPNOTSUPP
+REX_EXPORT_STUB_RETURN(__imp__NetDll_XNetUnregisterKey, 0x273D);  // WSAEOPNOTSUPP
 REX_EXPORT_STUB(__imp__NetDll_XmlDownloadContinue);
 REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetParseTime);
 REX_EXPORT_STUB(__imp__NetDll_XmlDownloadGetReceivedDataSize);
@@ -1100,6 +1128,5 @@ REX_EXPORT_STUB(__imp__NetDll_XnpToolIpProxyInject);
 REX_EXPORT_STUB(__imp__NetDll_XnpToolSetCallbacks);
 REX_EXPORT_STUB(__imp__NetDll_XnpUnregisterKeyForCallerType);
 REX_EXPORT_STUB(__imp__NetDll_XnpUpdateConfigParams);
-REX_EXPORT_STUB(__imp__NetDll_getpeername);
-REX_EXPORT_STUB(__imp__NetDll_getsockname);
-REX_EXPORT_STUB(__imp__NetDll_getsockopt);
+REX_EXPORT_STUB_RETURN(__imp__NetDll_getpeername, -1);  // SOCKET_ERROR
+REX_EXPORT_STUB_RETURN(__imp__NetDll_getsockname, -1);  // SOCKET_ERROR

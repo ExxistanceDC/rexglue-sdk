@@ -258,7 +258,9 @@ REX_EXPORT_STUB(__imp__XexTitleHashOpen);
 REX_EXPORT_STUB(__imp__XexReserveCodeBuffer);
 REX_EXPORT_STUB(__imp__XexCommitCodeBuffer);
 REX_EXPORT_STUB(__imp__XexRegisterUsermodeModule);
-REX_EXPORT_STUB(__imp__LDICreateDecompression);
-REX_EXPORT_STUB(__imp__LDIDecompress);
-REX_EXPORT_STUB(__imp__LDIDestroyDecompression);
+// The kernel's LZX decompressor (LDI) is not provided: MDI_ERROR_FAILED (4); titles check for
+// MDI_ERROR_NO_ERROR (0).
+REX_EXPORT_STUB_RETURN(__imp__LDICreateDecompression, 4);
+REX_EXPORT_STUB_RETURN(__imp__LDIDecompress, 4);
+REX_EXPORT_STUB_RETURN(__imp__LDIDestroyDecompression, 4);
 REX_EXPORT_STUB(__imp__LDIResetDecompression);

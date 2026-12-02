@@ -50,6 +50,15 @@ u32 XamXStudioRequest_entry(u32 request, u32 buffer_ptr) {
   return X_E_FAIL;
 }
 
+// Called once by the NUI library at initialization (the result is ignored): no camera to tilt.
+u32 XamNuiCameraTiltSetCallback_entry(u32 callback_ptr) {
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true)) {
+    REXKRNL_DEBUG("XamNuiCameraTiltSetCallback({:08X}): no camera", uint32_t(callback_ptr));
+  }
+  return X_E_DEVICE_NOT_CONNECTED;
+}
+
 u32 XamShowNuiTroubleshooterUI_entry(u32 unk1, u32 unk2, u32 unk3) {
   // unk1 is 0xFF - possibly user index?
   // unk2, unk3 appear to always be zero.
@@ -85,6 +94,7 @@ u32 XamShowNuiTroubleshooterUI_entry(u32 unk1, u32 unk2, u32 unk3) {
 REX_EXPORT(__imp__XamNuiGetDeviceStatus, rex::kernel::xam::XamNuiGetDeviceStatus_entry)
 REX_EXPORT(__imp__XamShowNuiTroubleshooterUI, rex::kernel::xam::XamShowNuiTroubleshooterUI_entry)
 REX_EXPORT(__imp__XamXStudioRequest, rex::kernel::xam::XamXStudioRequest_entry)
+REX_EXPORT(__imp__XamNuiCameraTiltSetCallback, rex::kernel::xam::XamNuiCameraTiltSetCallback_entry)
 
 REX_EXPORT_STUB(__imp__XamEnableNatalPlayback);
 REX_EXPORT_STUB(__imp__XamEnableNuiAutomation);
@@ -92,26 +102,25 @@ REX_EXPORT_STUB(__imp__XamKinectGetHardwareType);
 REX_EXPORT_STUB(__imp__XamNatalDeviceAudioCalibrate);
 REX_EXPORT_STUB(__imp__XamNuiCameraAdjustTilt);
 REX_EXPORT_STUB(__imp__XamNuiCameraElevationAutoTilt);
-REX_EXPORT_STUB(__imp__XamNuiCameraElevationGetAngle);
+REX_EXPORT_STUB_RETURN(__imp__XamNuiCameraElevationGetAngle, X_E_DEVICE_NOT_CONNECTED);
 REX_EXPORT_STUB(__imp__XamNuiCameraElevationReverseAutoTilt);
-REX_EXPORT_STUB(__imp__XamNuiCameraElevationSetAngle);
+REX_EXPORT_STUB_RETURN(__imp__XamNuiCameraElevationSetAngle, X_E_DEVICE_NOT_CONNECTED);
 REX_EXPORT_STUB(__imp__XamNuiCameraElevationSetCallback);
-REX_EXPORT_STUB(__imp__XamNuiCameraElevationStopMovement);
+REX_EXPORT_STUB_RETURN(__imp__XamNuiCameraElevationStopMovement, X_E_DEVICE_NOT_CONNECTED);
 REX_EXPORT_STUB(__imp__XamNuiCameraGetTiltControllerType);
-REX_EXPORT_STUB(__imp__XamNuiCameraRememberFloor);
+REX_EXPORT_STUB_RETURN(__imp__XamNuiCameraRememberFloor, X_E_DEVICE_NOT_CONNECTED);
 REX_EXPORT_STUB(__imp__XamNuiCameraSetFlags);
-REX_EXPORT_STUB(__imp__XamNuiCameraTiltGetStatus);
-REX_EXPORT_STUB(__imp__XamNuiCameraTiltReportStatus);
-REX_EXPORT_STUB(__imp__XamNuiCameraTiltSetCallback);
+REX_EXPORT_STUB_RETURN(__imp__XamNuiCameraTiltGetStatus, X_E_DEVICE_NOT_CONNECTED);
+REX_EXPORT_STUB_RETURN(__imp__XamNuiCameraTiltReportStatus, X_E_DEVICE_NOT_CONNECTED);
 REX_EXPORT_STUB(__imp__XamNuiEnableChatMic);
 REX_EXPORT_STUB(__imp__XamNuiGetCameraIntrinsics);
 REX_EXPORT_STUB(__imp__XamNuiGetDepthCalibration);
-REX_EXPORT_STUB(__imp__XamNuiGetDeviceSerialNumber);
-REX_EXPORT_STUB(__imp__XamNuiGetFanRate);
+REX_EXPORT_STUB_RETURN(__imp__XamNuiGetDeviceSerialNumber, X_E_DEVICE_NOT_CONNECTED);
+REX_EXPORT_STUB_RETURN(__imp__XamNuiGetFanRate, X_E_DEVICE_NOT_CONNECTED);
 REX_EXPORT_STUB(__imp__XamNuiGetLoadedDepthCalibration);
 REX_EXPORT_STUB(__imp__XamNuiGetSupportString);
 REX_EXPORT_STUB(__imp__XamNuiGetSystemGestureControl);
-REX_EXPORT_STUB(__imp__XamNuiGetTrueColorInfo);
+REX_EXPORT_STUB_RETURN(__imp__XamNuiGetTrueColorInfo, X_E_DEVICE_NOT_CONNECTED);
 REX_EXPORT_STUB(__imp__XamNuiHudEnableInputFilter);
 REX_EXPORT_STUB(__imp__XamNuiHudGetEngagedEnrollmentIndex);
 REX_EXPORT_STUB(__imp__XamNuiHudGetEngagedTrackingID);
@@ -126,7 +135,7 @@ REX_EXPORT_STUB(__imp__XamNuiIdentityGetColorTexture);
 REX_EXPORT_STUB(__imp__XamNuiIdentityGetEnrollmentInfo);
 REX_EXPORT_STUB(__imp__XamNuiIdentityGetQualityFlags);
 REX_EXPORT_STUB(__imp__XamNuiIdentityGetQualityFlagsMessage);
-REX_EXPORT_STUB(__imp__XamNuiIdentityGetSessionId);
+REX_EXPORT_STUB_RETURN(__imp__XamNuiIdentityGetSessionId, 0);  // no identity session (64-bit id)
 REX_EXPORT_STUB(__imp__XamNuiIdentityIdentifyWithBiometric);
 REX_EXPORT_STUB(__imp__XamNuiIdentityUnenroll);
 REX_EXPORT_STUB(__imp__XamNuiIsChatMicEnabled);

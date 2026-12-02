@@ -8,9 +8,53 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <atomic>
+
 #include <rex/kernel/xam/private.h>
 #include <rex/logging.h>
 #include <rex/hook.h>
+#include <rex/system/kernel_state.h>
+#include <rex/system/xtypes.h>
+
+namespace rex::kernel::xam {
+
+// The dashboard app running alongside the title: there is none. Titles call this every session
+// (the Kinect library) and leave their zeroed buffer as it is.
+u32 XamGetActiveDashAppInfo_entry(u32 info_ptr) {
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true)) {
+    REXKRNL_DEBUG("XamGetActiveDashAppInfo({:08X}): no dashboard app", uint32_t(info_ptr));
+  }
+  return X_ERROR_FUNCTION_FAILED;
+}
+
+// The title ID Xbox Live logon uses: the running title's.
+u32 XNetLogonGetTitleID_entry() {
+  return REX_KERNEL_STATE()->title_id();
+}
+
+// Background verification of the game disc's blocks (titles look it up with
+// XexGetProcedureAddress). There is no disc: starting it fails, and titles then close it and
+// carry on without verification (FM4: any error but 0x571, "disk corrupt", which shows the
+// damaged-disc message). The generic stub happened to land there by returning its argument.
+u32 XamMediaVerificationCreate_entry(u32 unk) {
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true)) {
+    REXKRNL_DEBUG("XamMediaVerificationCreate({}): no disc to verify", uint32_t(unk));
+  }
+  return X_ERROR_FUNCTION_FAILED;
+}
+
+u32 XamMediaVerificationClose_entry() {
+  return X_ERROR_SUCCESS;
+}
+
+}  // namespace rex::kernel::xam
+
+REX_EXPORT(__imp__XamGetActiveDashAppInfo, rex::kernel::xam::XamGetActiveDashAppInfo_entry)
+REX_EXPORT(__imp__XNetLogonGetTitleID, rex::kernel::xam::XNetLogonGetTitleID_entry)
+REX_EXPORT(__imp__XamMediaVerificationCreate, rex::kernel::xam::XamMediaVerificationCreate_entry)
+REX_EXPORT(__imp__XamMediaVerificationClose, rex::kernel::xam::XamMediaVerificationClose_entry)
 
 // kinda gross but oh well
 REX_EXPORT_STUB(__imp__CancelWaitableTimer);
@@ -205,12 +249,12 @@ REX_EXPORT_STUB(__imp__XAutomationpUnbindController);
 REX_EXPORT_STUB(__imp__XCustomBroadcastActionEvent);
 REX_EXPORT_STUB(__imp__XCustomBroadcastGamercardEvent);
 REX_EXPORT_STUB(__imp__XCustomGetBannerImage);
-REX_EXPORT_STUB(__imp__XCustomGetCurrentGamercard);
+REX_EXPORT_STUB_RETURN(__imp__XCustomGetCurrentGamercard, 0);  // FALSE: no gamercard shown
 REX_EXPORT_STUB(__imp__XCustomGetLastActionPress);
-REX_EXPORT_STUB(__imp__XCustomGetLastActionPressEx);
+REX_EXPORT_STUB_RETURN(__imp__XCustomGetLastActionPressEx, X_ERROR_NOT_FOUND);  // no action pressed
 REX_EXPORT_STUB(__imp__XCustomSetAction);
-REX_EXPORT_STUB(__imp__XCustomSetDynamicActions);
-REX_EXPORT_STUB(__imp__XCustomUnregisterDynamicActions);
+REX_EXPORT_STUB_RETURN(__imp__XCustomSetDynamicActions, X_ERROR_FUNCTION_FAILED);
+REX_EXPORT_STUB_RETURN(__imp__XCustomUnregisterDynamicActions, X_ERROR_FUNCTION_FAILED);
 REX_EXPORT_STUB(__imp__XDebugError);
 REX_EXPORT_STUB(__imp__XDebugWarning);
 REX_EXPORT_STUB(__imp__XDebugWarning_);
@@ -237,13 +281,12 @@ REX_EXPORT_STUB(__imp__XNetLogonGetExtendedStatus);
 REX_EXPORT_STUB(__imp__XNetLogonGetFlowToken);
 REX_EXPORT_STUB(__imp__XNetLogonGetLastUPnPStatus);
 REX_EXPORT_STUB(__imp__XNetLogonGetLoggedOnUsers);
-REX_EXPORT_STUB(__imp__XNetLogonGetMachineID);
+REX_EXPORT_STUB_RETURN(__imp__XNetLogonGetMachineID, X_E_FAIL);
 REX_EXPORT_STUB(__imp__XNetLogonGetNatType);
 REX_EXPORT_STUB(__imp__XNetLogonGetServiceInfo);
 REX_EXPORT_STUB(__imp__XNetLogonGetServiceNetworkID);
 REX_EXPORT_STUB(__imp__XNetLogonGetState);
 REX_EXPORT_STUB(__imp__XNetLogonGetTicketOpt);
-REX_EXPORT_STUB(__imp__XNetLogonGetTitleID);
 REX_EXPORT_STUB(__imp__XNetLogonGetTitleVersion);
 REX_EXPORT_STUB(__imp__XNetLogonGetUserPrivileges);
 REX_EXPORT_STUB(__imp__XNetLogonInitOverrideInfo);
@@ -339,15 +382,15 @@ REX_EXPORT_STUB(__imp__XamBackgroundDownloadSetPollingActive);
 REX_EXPORT_STUB(__imp__XamBase64Decode);
 REX_EXPORT_STUB(__imp__XamBeginDemand);
 REX_EXPORT_STUB(__imp__XamBuildDynamicResourceLocator);
-REX_EXPORT_STUB(__imp__XamCacheCloseFile);
+REX_EXPORT_STUB_RETURN(__imp__XamCacheCloseFile, X_ERROR_FUNCTION_FAILED);
 REX_EXPORT_STUB(__imp__XamCacheDeleteFile);
 REX_EXPORT_STUB(__imp__XamCacheDeleteFileByString);
 REX_EXPORT_STUB(__imp__XamCacheFetchFile);
 REX_EXPORT_STUB(__imp__XamCacheFetchFileByString);
 REX_EXPORT_STUB(__imp__XamCacheIntegrityCheck);
-REX_EXPORT_STUB(__imp__XamCacheOpenFile);
+REX_EXPORT_STUB_RETURN(__imp__XamCacheOpenFile, X_ERROR_FUNCTION_FAILED);
 REX_EXPORT_STUB(__imp__XamCacheRenameFile);
-REX_EXPORT_STUB(__imp__XamCacheReset);
+REX_EXPORT_STUB_RETURN(__imp__XamCacheReset, X_ERROR_FUNCTION_FAILED);
 REX_EXPORT_STUB(__imp__XamCacheStoreFile);
 REX_EXPORT_STUB(__imp__XamCacheStoreFileByString);
 REX_EXPORT_STUB(__imp__XamCertDecode);
@@ -431,7 +474,6 @@ REX_EXPORT_STUB(__imp__XamFitnessUnInitialize);
 REX_EXPORT_STUB(__imp__XamFlushAgraTemperatureReport);
 REX_EXPORT_STUB(__imp__XamFreeToken);
 REX_EXPORT_STUB(__imp__XamGetActiveCounterMeasures);
-REX_EXPORT_STUB(__imp__XamGetActiveDashAppInfo);
 REX_EXPORT_STUB(__imp__XamGetAdaptersCollection);
 REX_EXPORT_STUB(__imp__XamGetAppliesTo);
 REX_EXPORT_STUB(__imp__XamGetCachedGamerTag);
@@ -457,7 +499,7 @@ REX_EXPORT_STUB(__imp__XamGetHUDElementByAutoId);
 REX_EXPORT_STUB(__imp__XamGetHUDElementByPath);
 REX_EXPORT_STUB(__imp__XamGetHudContext);
 REX_EXPORT_STUB(__imp__XamGetLastActiveUserData);
-REX_EXPORT_STUB(__imp__XamGetLiveHiveValueA);
+REX_EXPORT_STUB_RETURN(__imp__XamGetLiveHiveValueA, X_ERROR_FUNCTION_FAILED);
 REX_EXPORT_STUB(__imp__XamGetLiveHiveValueDuringLogonAttemptA);
 REX_EXPORT_STUB(__imp__XamGetLiveHiveValueDuringLogonAttemptExA);
 REX_EXPORT_STUB(__imp__XamGetLiveHiveValueW);
@@ -564,11 +606,9 @@ REX_EXPORT_STUB(__imp__XamLrcSetTitlePort);
 REX_EXPORT_STUB(__imp__XamLrcVerifyClientId);
 REX_EXPORT_STUB(__imp__XamMarkInternalAccountTrustedOnConsole);
 REX_EXPORT_STUB(__imp__XamMarketplaceAcquireFreeContent);
-REX_EXPORT_STUB(__imp__XamMediaVerificationClose);
-REX_EXPORT_STUB(__imp__XamMediaVerificationCreate);
-REX_EXPORT_STUB(__imp__XamMediaVerificationFailedBlocks);
+REX_EXPORT_STUB_RETURN(__imp__XamMediaVerificationFailedBlocks, X_ERROR_FUNCTION_FAILED);
 REX_EXPORT_STUB(__imp__XamMediaVerificationInject);
-REX_EXPORT_STUB(__imp__XamMediaVerificationVerify);
+REX_EXPORT_STUB_RETURN(__imp__XamMediaVerificationVerify, X_ERROR_FUNCTION_FAILED);
 REX_EXPORT_STUB(__imp__XamMoveFile);
 REX_EXPORT_STUB(__imp__XamNetworkStatusAddAddress);
 REX_EXPORT_STUB(__imp__XamNetworkStatusGetInformation);
@@ -650,9 +690,9 @@ REX_EXPORT_STUB(__imp__XamPrepareGamerTiles);
 REX_EXPORT_STUB(__imp__XamProfileClose);
 REX_EXPORT_STUB(__imp__XamProfileControlPec);
 REX_EXPORT_STUB(__imp__XamProfileCreate);
-REX_EXPORT_STUB(__imp__XamProfileCreateEnumerator);
+REX_EXPORT_STUB_RETURN(__imp__XamProfileCreateEnumerator, X_ERROR_FUNCTION_FAILED);
 REX_EXPORT_STUB(__imp__XamProfileDelete);
-REX_EXPORT_STUB(__imp__XamProfileEnumerate);
+REX_EXPORT_STUB_RETURN(__imp__XamProfileEnumerate, X_ERROR_NO_MORE_FILES);
 REX_EXPORT_STUB(__imp__XamProfileFindAccount);
 REX_EXPORT_STUB(__imp__XamProfileGetCachedWindowsLiveEmail);
 REX_EXPORT_STUB(__imp__XamProfileGetCreationStatus);
@@ -674,14 +714,14 @@ REX_EXPORT_STUB(__imp__XamQueryLiveHiveA);
 REX_EXPORT_STUB(__imp__XamQueryTimeZoneInformation);
 REX_EXPORT_STUB(__imp__XamRamDriveCreate);
 REX_EXPORT_STUB(__imp__XamRamDriveDestroy);
-REX_EXPORT_STUB(__imp__XamReadBiometricData);
+REX_EXPORT_STUB_RETURN(__imp__XamReadBiometricData, X_ERROR_NOT_FOUND);
 REX_EXPORT_STUB(__imp__XamReadGameTileImage);
 REX_EXPORT_STUB(__imp__XamReadImage);
 REX_EXPORT_STUB(__imp__XamReadString);
 REX_EXPORT_STUB(__imp__XamReadStrings);
 REX_EXPORT_STUB(__imp__XamReadTile);
 REX_EXPORT_STUB(__imp__XamReadTileEx);
-REX_EXPORT_STUB(__imp__XamReadTileToTextureEx);
+REX_EXPORT_STUB_RETURN(__imp__XamReadTileToTextureEx, X_ERROR_FUNCTION_FAILED);
 REX_EXPORT_STUB(__imp__XamRegisterSMCNotification);
 REX_EXPORT_STUB(__imp__XamRegisterScreenSaverCallback);
 REX_EXPORT_STUB(__imp__XamRegisterSysApp);
@@ -730,7 +770,7 @@ REX_EXPORT_STUB(__imp__XamSetupCameraPreviewStuff);
 REX_EXPORT_STUB(__imp__XamSetupTexture);
 REX_EXPORT_STUB(__imp__XamShouldThrottleAccountInfoCall);
 REX_EXPORT_STUB(__imp__XamShutdown);
-REX_EXPORT_STUB(__imp__XamSwapCancel);
+REX_EXPORT_STUB_RETURN(__imp__XamSwapCancel, X_ERROR_FUNCTION_FAILED);
 REX_EXPORT_STUB(__imp__XamSystemUpdateInstallLocal);
 REX_EXPORT_STUB(__imp__XamSystemUpdaterLogon);
 REX_EXPORT_STUB(__imp__XamTerminateTitleForUpdate);
@@ -764,16 +804,16 @@ REX_EXPORT_STUB(__imp__XamWebInstrumentationGetURLEx);
 REX_EXPORT_STUB(__imp__XamWebInstrumentationSendReport);
 REX_EXPORT_STUB(__imp__XamWebInstrumentationSetUserVar);
 REX_EXPORT_STUB(__imp__XamWebInstrumentationSetUserVarNoEscape);
-REX_EXPORT_STUB(__imp__XamWriteBiometricData);
+REX_EXPORT_STUB_RETURN(__imp__XamWriteBiometricData, X_ERROR_FUNCTION_FAILED);
 REX_EXPORT_STUB(__imp__XamWriteGamerTileEx);
 REX_EXPORT_STUB(__imp__XamWriteTile);
 REX_EXPORT_STUB(__imp__XamXgiBlobTrackerSetMockInfo);
-REX_EXPORT_STUB(__imp__XamXlfsInitializeUploadQueue);
+REX_EXPORT_STUB_RETURN(__imp__XamXlfsInitializeUploadQueue, X_E_FAIL);
 REX_EXPORT_STUB(__imp__XamXlfsInitializeUploadQueueWithTestHooks);
-REX_EXPORT_STUB(__imp__XamXlfsMountUploadQueueInstance);
+REX_EXPORT_STUB_RETURN(__imp__XamXlfsMountUploadQueueInstance, X_E_FAIL);
 REX_EXPORT_STUB(__imp__XamXlfsNotifyContentDeletion);
-REX_EXPORT_STUB(__imp__XamXlfsUninitializeUploadQueue);
-REX_EXPORT_STUB(__imp__XamXlfsUnmountUploadQueueInstance);
+REX_EXPORT_STUB_RETURN(__imp__XamXlfsUninitializeUploadQueue, X_E_FAIL);
+REX_EXPORT_STUB_RETURN(__imp__XamXlfsUnmountUploadQueueInstance, X_E_FAIL);
 REX_EXPORT_STUB(__imp__XamXtwManagerDecrement);
 REX_EXPORT_STUB(__imp__XamXtwManagerDeleteDataFile);
 REX_EXPORT_STUB(__imp__XamXtwManagerGetDataFilePath);
@@ -828,7 +868,7 @@ REX_EXPORT_STUB(__imp__XdfResumeDelayedItem);
 REX_EXPORT_STUB(__imp__XdfShutdown);
 REX_EXPORT_STUB(__imp__XnpGetXwppMemoryLogSnapshot);
 REX_EXPORT_STUB(__imp__XnpGetXwppRuntimeFilter);
-REX_EXPORT_STUB(__imp__XuiAlloc);
+REX_EXPORT_STUB_RETURN(__imp__XuiAlloc, 0);  // NULL: no memory
 REX_EXPORT_STUB(__imp__XuiAnimRun);
 REX_EXPORT_STUB(__imp__XuiApplyLocale);
 REX_EXPORT_STUB(__imp__XuiAttachTextureBrush);

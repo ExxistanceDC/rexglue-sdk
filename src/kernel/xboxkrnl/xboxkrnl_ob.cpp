@@ -12,6 +12,8 @@
 // Disable warnings about unused parameters for kernel functions
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
+#include <atomic>
+
 #include <rex/assert.h>
 #include <rex/kernel/xboxkrnl/private.h>
 #include <rex/logging.h>
@@ -170,6 +172,42 @@ u32 ObDereferenceObject_entry(u32 native_ptr) {
   return 0;
 }
 
+// The counterpart of ObDereferenceObject: a reference on an object of ours. Was a stub, so every
+// ObReferenceObject + ObDereferenceObject pair released one reference too many. Only objects
+// already ours (the signature in their dispatcher header) are counted: GetNativeObject would make
+// a new one out of any other memory, e.g. a title's own device object.
+void ObReferenceObject_entry(u32 native_ptr) {
+  REXKRNL_IMPORT_TRACE("ObReferenceObject", "ptr={:#x}", (uint32_t)native_ptr);
+  if (!native_ptr || native_ptr == 0xDEADF00D) {
+    return;
+  }
+  auto header = REX_KERNEL_MEMORY()->TranslateVirtual<X_DISPATCH_HEADER*>(native_ptr);
+  if (header->wait_list_flink != kXObjSignature) {
+    return;
+  }
+  auto object = XObject::GetNativeObject<XObject>(REX_KERNEL_STATE(), header);
+  if (object) {
+    object->RetainHandle();
+  }
+}
+
+// Creating kernel objects of a title-defined type (the Kinect library's) is not supported.
+u32 ObCreateObject_entry(u32 object_type_ptr, u32 attributes_ptr, u32 body_size,
+                         mapped_u32 out_object_ptr) {
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true)) {
+    REXKRNL_DEBUG("ObCreateObject(type {:08X}, {} bytes): not supported",
+                  uint32_t(object_type_ptr), uint32_t(body_size));
+  }
+  return X_STATUS_NOT_IMPLEMENTED;
+}
+
+// Whether an object belongs to the title (rather than the system): the objects titles pass here
+// are their own. Titles pick the title memory pool on TRUE.
+u32 ObIsTitleObject_entry(u32 native_ptr) {
+  return 1;
+}
+
 u32 ObCreateSymbolicLink_entry(ppc_ptr_t<X_ANSI_STRING> path_ptr,
                                ppc_ptr_t<X_ANSI_STRING> target_ptr) {
   auto path = rex::string::utf8_canonicalize_guest_path(
@@ -256,13 +294,14 @@ REX_EXPORT(__imp__NtDuplicateObject, rex::kernel::xboxkrnl::NtDuplicateObject_en
 REX_EXPORT(__imp__NtClose, rex::kernel::xboxkrnl::NtClose_entry)
 REX_EXPORT(__imp__NtQueryEvent, rex::kernel::xboxkrnl::NtQueryEvent_entry)
 
-REX_EXPORT_STUB(__imp__ObCreateObject);
+REX_EXPORT(__imp__ObReferenceObject, rex::kernel::xboxkrnl::ObReferenceObject_entry)
+REX_EXPORT(__imp__ObCreateObject, rex::kernel::xboxkrnl::ObCreateObject_entry)
+REX_EXPORT(__imp__ObIsTitleObject, rex::kernel::xboxkrnl::ObIsTitleObject_entry)
+
 REX_EXPORT_STUB(__imp__ObGetWaitableObject);
 REX_EXPORT_STUB(__imp__ObInsertObject);
-REX_EXPORT_STUB(__imp__ObIsTitleObject);
 REX_EXPORT_STUB(__imp__ObLookupAnyThreadByThreadId);
 REX_EXPORT_STUB(__imp__ObMakeTemporaryObject);
-REX_EXPORT_STUB(__imp__ObReferenceObject);
 REX_EXPORT_STUB(__imp__ObTranslateSymbolicLink);
 REX_EXPORT_STUB(__imp__NtCreateDirectoryObject);
 REX_EXPORT_STUB(__imp__NtCreateSymbolicLinkObject);

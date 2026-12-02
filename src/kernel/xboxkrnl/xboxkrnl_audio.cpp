@@ -105,6 +105,15 @@ u32 XAudioSubmitRenderDriverFrame_entry(mapped_void driver_ptr, mapped_void samp
   return X_ERROR_SUCCESS;
 }
 
+// The ducker (lowering title audio under voice chat) does nothing here: the getters return their
+// value in f1, so the stub left whatever f1 held. A level of 1 attenuates nothing; the threshold
+// and the times are 0.
+float XAudioGetDuckerLevel_entry() { return 1.0f; }
+float XAudioGetDuckerThreshold_entry() { return 0.0f; }
+float XAudioGetDuckerAttackTime_entry() { return 0.0f; }
+float XAudioGetDuckerReleaseTime_entry() { return 0.0f; }
+float XAudioGetDuckerHoldTime_entry() { return 0.0f; }
+
 }  // namespace rex::kernel::xboxkrnl
 
 REX_EXPORT(__imp__XAudioGetSpeakerConfig, rex::kernel::xboxkrnl::XAudioGetSpeakerConfig_entry)
@@ -131,20 +140,22 @@ REX_EXPORT_STUB(__imp__XAudioGetRenderDriverThread);
 REX_EXPORT_STUB(__imp__XAudioSetSpeakerConfig);
 REX_EXPORT_STUB(__imp__XAudioOverrideSpeakerConfig);
 REX_EXPORT_STUB(__imp__XAudioSuspendRenderDriverClients);
-REX_EXPORT_STUB(__imp__XAudioRegisterRenderDriverMECClient);
-REX_EXPORT_STUB(__imp__XAudioUnregisterRenderDriverMECClient);
-REX_EXPORT_STUB(__imp__XAudioCaptureRenderDriverFrame);
-REX_EXPORT_STUB(__imp__XAudioGetRenderDriverTic);
+// Echo cancellation (MEC) clients and capture, for the Kinect: not supported.
+REX_EXPORT_STUB_RETURN(__imp__XAudioRegisterRenderDriverMECClient, X_E_FAIL);
+REX_EXPORT_STUB_RETURN(__imp__XAudioUnregisterRenderDriverMECClient, X_E_FAIL);
+REX_EXPORT_STUB_RETURN(__imp__XAudioCaptureRenderDriverFrame, X_E_FAIL);
+REX_EXPORT_STUB_RETURN(__imp__XAudioGetRenderDriverTic, 0);
 REX_EXPORT_STUB(__imp__XAudioSetDuckerLevel);
 REX_EXPORT_STUB(__imp__XAudioIsDuckerEnabled);
-REX_EXPORT_STUB(__imp__XAudioGetDuckerLevel);
-REX_EXPORT_STUB(__imp__XAudioGetDuckerThreshold);
+REX_EXPORT(__imp__XAudioGetDuckerLevel, rex::kernel::xboxkrnl::XAudioGetDuckerLevel_entry)
+REX_EXPORT(__imp__XAudioGetDuckerThreshold, rex::kernel::xboxkrnl::XAudioGetDuckerThreshold_entry)
 REX_EXPORT_STUB(__imp__XAudioSetDuckerThreshold);
-REX_EXPORT_STUB(__imp__XAudioGetDuckerAttackTime);
+REX_EXPORT(__imp__XAudioGetDuckerAttackTime, rex::kernel::xboxkrnl::XAudioGetDuckerAttackTime_entry)
 REX_EXPORT_STUB(__imp__XAudioSetDuckerAttackTime);
-REX_EXPORT_STUB(__imp__XAudioGetDuckerReleaseTime);
+REX_EXPORT(__imp__XAudioGetDuckerReleaseTime,
+           rex::kernel::xboxkrnl::XAudioGetDuckerReleaseTime_entry)
 REX_EXPORT_STUB(__imp__XAudioSetDuckerReleaseTime);
-REX_EXPORT_STUB(__imp__XAudioGetDuckerHoldTime);
+REX_EXPORT(__imp__XAudioGetDuckerHoldTime, rex::kernel::xboxkrnl::XAudioGetDuckerHoldTime_entry)
 REX_EXPORT_STUB(__imp__XAudioSetDuckerHoldTime);
 REX_EXPORT_STUB(__imp__XAudioGetUnderrunCount);
 REX_EXPORT_STUB(__imp__XAudioSetProcessFrameCallback);

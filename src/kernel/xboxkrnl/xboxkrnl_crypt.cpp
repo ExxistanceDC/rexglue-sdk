@@ -711,7 +711,7 @@ REX_EXPORT_STUB(__imp__XeKeysSetKey);
 REX_EXPORT_STUB(__imp__XeKeysGenerateRandomKey);
 REX_EXPORT_STUB(__imp__XeKeysGetKey);
 REX_EXPORT_STUB(__imp__XeKeysGetDigest);
-REX_EXPORT_STUB(__imp__XeKeysGetConsoleID);
+REX_EXPORT_STUB_RETURN(__imp__XeKeysGetConsoleID, X_STATUS_NOT_IMPLEMENTED);
 REX_EXPORT_STUB(__imp__XeKeysGetConsoleType);
 REX_EXPORT_STUB(__imp__XeKeysQwNeRsaPrvCrypt);
 REX_EXPORT_STUB(__imp__XeKeysAesCbc);

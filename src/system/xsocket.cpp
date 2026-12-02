@@ -95,6 +95,21 @@ X_STATUS XSocket::SetOption(uint32_t level, uint32_t optname, void* optval_ptr, 
   return X_STATUS_SUCCESS;
 }
 
+X_STATUS XSocket::GetOption(uint32_t level, uint32_t optname, int32_t* value) {
+  int host_value = 0;
+#if REX_PLATFORM_WIN32
+  int length = sizeof(host_value);
+#else
+  socklen_t length = sizeof(host_value);
+#endif
+  int ret = getsockopt(native_handle_, level, optname, (char*)&host_value, &length);
+  if (ret < 0 || length != sizeof(host_value)) {
+    return X_STATUS_UNSUCCESSFUL;
+  }
+  *value = host_value;
+  return X_STATUS_SUCCESS;
+}
+
 X_STATUS XSocket::IOControl(uint32_t cmd, uint8_t* arg_ptr) {
   int ret = rex::net::socket_ioctl(native_handle_, cmd, arg_ptr);
   if (ret < 0) {

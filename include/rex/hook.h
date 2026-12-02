@@ -61,9 +61,14 @@
     REXKRNL_WARN("{} STUB - {}", #subroutine, msg); \
   }
 
+// The value may be one of the X_STATUS_* / X_ERROR_* / X_E_* constants, whose casts name rex's
+// result types: those are brought into scope, so the macro also works outside namespace rex.
 #define REX_STUB_RETURN(subroutine, value)                                                \
   extern "C" REX_FUNC(subroutine) {                                                       \
     (void)base;                                                                           \
+    using rex::X_HRESULT;                                                                 \
+    using rex::X_RESULT;                                                                  \
+    using rex::X_STATUS;                                                                  \
     REXKRNL_WARN("{} STUB - returning {:#x}", #subroutine, static_cast<uint32_t>(value)); \
     ctx.r3.u64 = (value);                                                                 \
   }

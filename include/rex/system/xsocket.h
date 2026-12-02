@@ -100,6 +100,8 @@ class XSocket : public XObject {
   X_STATUS Close();
 
   X_STATUS SetOption(uint32_t level, uint32_t optname, void* optval_ptr, uint32_t optlen);
+  // An integer option (Winsock levels and names, as titles pass them), host-endian.
+  X_STATUS GetOption(uint32_t level, uint32_t optname, int32_t* value);
   X_STATUS IOControl(uint32_t cmd, uint8_t* arg_ptr);
 
   X_STATUS Connect(N_XSOCKADDR* name, int name_len);

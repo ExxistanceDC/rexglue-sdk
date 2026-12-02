@@ -783,6 +783,16 @@ u32 StfsControlDevice_entry(mapped_void device_object, u32 ioctl, mapped_void in
   return X_STATUS_SUCCESS;
 }
 
+// File I/O is done inside the call that starts it (asynchronous files only report it pending),
+// so there is nothing left to cancel.
+u32 NtCancelIoFile_entry(u32 handle, ppc_ptr_t<X_IO_STATUS_BLOCK> io_status_block) {
+  if (io_status_block) {
+    io_status_block->status = X_STATUS_SUCCESS;
+    io_status_block->information = 0;
+  }
+  return X_STATUS_SUCCESS;
+}
+
 }  // namespace rex::kernel::xboxkrnl
 
 REX_EXPORT(__imp__NtCreateFile, rex::kernel::xboxkrnl::NtCreateFile_entry)
@@ -802,6 +812,7 @@ REX_EXPORT(__imp__FscGetCacheElementCount, rex::kernel::xboxkrnl::FscGetCacheEle
 REX_EXPORT(__imp__FscSetCacheElementCount, rex::kernel::xboxkrnl::FscSetCacheElementCount_entry)
 REX_EXPORT(__imp__NtDeviceIoControlFile, rex::kernel::xboxkrnl::NtDeviceIoControlFile_entry)
 REX_EXPORT(__imp__IoCreateDevice, rex::kernel::xboxkrnl::IoCreateDevice_entry)
+REX_EXPORT(__imp__NtCancelIoFile, rex::kernel::xboxkrnl::NtCancelIoFile_entry)
 REX_EXPORT(__imp__IoDismountVolumeByFileHandle,
            rex::kernel::xboxkrnl::IoDismountVolumeByFileHandle_entry)
 REX_EXPORT(__imp__IoDismountVolumeByName, rex::kernel::xboxkrnl::IoDismountVolumeByName_entry)
@@ -816,14 +827,15 @@ REX_EXPORT_STUB(__imp__IoBuildAsynchronousFsdRequest);
 REX_EXPORT_STUB(__imp__IoBuildDeviceIoControlRequest);
 REX_EXPORT_STUB(__imp__IoBuildSynchronousFsdRequest);
 REX_EXPORT_STUB(__imp__IoCallDriver);
-REX_EXPORT_STUB(__imp__IoCheckShareAccess);
+// No share access is tracked, so no access conflicts.
+REX_EXPORT_STUB_RETURN(__imp__IoCheckShareAccess, X_STATUS_SUCCESS);
 REX_EXPORT_STUB(__imp__IoCompleteRequest);
 REX_EXPORT_STUB(__imp__IoCreateFile);
 REX_EXPORT_STUB(__imp__IoDeleteDevice);
-REX_EXPORT_STUB(__imp__IoDismountVolume);
+REX_EXPORT_STUB_RETURN(__imp__IoDismountVolume, X_STATUS_NOT_IMPLEMENTED);
 REX_EXPORT_STUB(__imp__IoFreeIrp);
 REX_EXPORT_STUB(__imp__IoInitializeIrp);
-REX_EXPORT_STUB(__imp__IoInvalidDeviceRequest);
+REX_EXPORT_STUB_RETURN(__imp__IoInvalidDeviceRequest, X_STATUS_INVALID_DEVICE_REQUEST);  // a driver's default dispatch routine
 REX_EXPORT_STUB(__imp__IoQueueThreadIrp);
 REX_EXPORT_STUB(__imp__IoReleaseDeviceObjectLock);
 REX_EXPORT_STUB(__imp__IoRemoveShareAccess);
@@ -835,10 +847,9 @@ REX_EXPORT_STUB(__imp__IoStartPacket);
 REX_EXPORT_STUB(__imp__IoSynchronousFsdRequest);
 REX_EXPORT_STUB(__imp__NtDeleteFile);
 REX_EXPORT_STUB(__imp__NtSetSystemTime);
-REX_EXPORT_STUB(__imp__NtWriteFileGather);
+REX_EXPORT_STUB_RETURN(__imp__NtWriteFileGather, X_STATUS_NOT_IMPLEMENTED);
 REX_EXPORT_STUB(__imp__IoAcquireCancelSpinLock);
 REX_EXPORT_STUB(__imp__IoReleaseCancelSpinLock);
-REX_EXPORT_STUB(__imp__NtCancelIoFile);
 REX_EXPORT_STUB(__imp__NtCancelIoFileEx);
 REX_EXPORT_STUB(__imp__SvodCreateDevice);
 

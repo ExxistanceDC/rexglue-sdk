@@ -180,8 +180,8 @@ REX_EXPORT(__imp__XamContentCreateDeviceEnumerator,
 
 REX_EXPORT_STUB(__imp__XamContentAddCacheDevice);
 REX_EXPORT_STUB(__imp__XamContentDeviceCheckUpdates);
-REX_EXPORT_STUB(__imp__XamContentGetDefaultDevice);
-REX_EXPORT_STUB(__imp__XamContentGetDeviceSerialNumber);
+REX_EXPORT_STUB_RETURN(__imp__XamContentGetDefaultDevice, X_ERROR_FUNCTION_FAILED);
+REX_EXPORT_STUB_RETURN(__imp__XamContentGetDeviceSerialNumber, X_ERROR_FUNCTION_FAILED);
 REX_EXPORT_STUB(__imp__XamContentGetDeviceVolumePath);
 REX_EXPORT_STUB(__imp__XamContentGetLocalizedDeviceData);
 REX_EXPORT_STUB(__imp__XamContentRemoveCacheDevice);

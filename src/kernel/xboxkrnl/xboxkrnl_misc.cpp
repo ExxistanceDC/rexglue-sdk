@@ -38,10 +38,28 @@ u32 PsCamDeviceRequest_entry(u32 request_ptr) {
   return X_STATUS_DEVICE_NOT_CONNECTED;
 }
 
+// ETX (event tracing) producers. There is no trace consumer, so registration fails; titles log
+// through ETX only after registering. (The generic stub returned the first argument, a pointer
+// that also read as a failure.)
+u32 EtxProducerRegister_entry(u32 producer_ptr) {
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true)) {
+    REXKRNL_DEBUG("EtxProducerRegister({:08X}): no event tracing", uint32_t(producer_ptr));
+  }
+  return X_STATUS_NOT_SUPPORTED;
+}
+
+u32 EtxProducerUnregister_entry(u32 producer_ptr) {
+  return X_STATUS_NOT_SUPPORTED;
+}
+
 }  // namespace rex::kernel::xboxkrnl
 
 REX_EXPORT(__imp__KeEnableFpuExceptions, rex::kernel::xboxkrnl::KeEnableFpuExceptions_entry)
 REX_EXPORT(__imp__PsCamDeviceRequest, rex::kernel::xboxkrnl::PsCamDeviceRequest_entry)
+REX_EXPORT(__imp__EtxProducerRegister, rex::kernel::xboxkrnl::EtxProducerRegister_entry)
+REX_EXPORT(__imp__EtxProducerUnregister, rex::kernel::xboxkrnl::EtxProducerUnregister_entry)
+REX_EXPORT_STUB_RETURN(__imp__EtxProducerLog, X_STATUS_NOT_SUPPORTED);
 
 REX_EXPORT_STUB(__imp__ExSetBetaFeaturesEnabled);
 REX_EXPORT_STUB(__imp__ExIsBetaFeatureEnabled);
@@ -54,10 +72,7 @@ REX_EXPORT_STUB(__imp__EtxConsumerEnableEventType);
 REX_EXPORT_STUB(__imp__EtxConsumerProcessLogs);
 REX_EXPORT_STUB(__imp__EtxConsumerRegister);
 REX_EXPORT_STUB(__imp__EtxConsumerUnregister);
-REX_EXPORT_STUB(__imp__EtxProducerLog);
 REX_EXPORT_STUB(__imp__EtxProducerLogV);
-REX_EXPORT_STUB(__imp__EtxProducerRegister);
-REX_EXPORT_STUB(__imp__EtxProducerUnregister);
 REX_EXPORT_STUB(__imp__EtxConsumerFlushBuffers);
 REX_EXPORT_STUB(__imp__EtxProducerLogXwpp);
 REX_EXPORT_STUB(__imp__EtxProducerLogXwppV);
