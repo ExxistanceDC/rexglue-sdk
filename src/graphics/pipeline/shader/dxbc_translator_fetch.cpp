@@ -1941,6 +1941,32 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
         a_.OpBreak();
         a_.OpEndSwitch();
       }
+
+      // Fixed-point components fetched as integers (num_format 1): the host SRV is normalized, so
+      // scale back to the integer the guest reads - only for 16 bits per component (k_16,
+      // k_16_16, k_16_16_16_16), the case seen: Forza Motorsport 4 reads its k_16_16 variance
+      // shadow map as signed integers with exp_adjust -15.
+      uint32_t integer_temp = PushSystemTemp();
+      a_.OpUBFE(dxbc::Dest::R(integer_temp, 0b0001), dxbc::Src::LU(1), dxbc::Src::LU(0),
+                RequestTextureFetchConstantWord(tfetch_index, 3));
+      a_.OpUBFE(dxbc::Dest::R(integer_temp, 0b0010), dxbc::Src::LU(6), dxbc::Src::LU(0),
+                RequestTextureFetchConstantWord(tfetch_index, 1));
+      a_.OpIAdd(dxbc::Dest::R(integer_temp, 0b0010), dxbc::Src::R(integer_temp, dxbc::Src::kYYYY),
+                dxbc::Src::LI(-int32_t(xenos::TextureFormat::k_16)));
+      a_.OpULT(dxbc::Dest::R(integer_temp, 0b0010), dxbc::Src::R(integer_temp, dxbc::Src::kYYYY),
+               dxbc::Src::LU(3));
+      a_.OpAnd(dxbc::Dest::R(integer_temp, 0b0001), dxbc::Src::R(integer_temp, dxbc::Src::kXXXX),
+               dxbc::Src::R(integer_temp, dxbc::Src::kYYYY));
+      a_.OpIf(true, dxbc::Src::R(integer_temp, dxbc::Src::kXXXX));
+      a_.OpIEq(dxbc::Dest::R(integer_temp, used_result_nonzero_components),
+               dxbc::Src::R(signs_temp), dxbc::Src::LU(uint32_t(xenos::TextureSign::kSigned)));
+      a_.OpMovC(dxbc::Dest::R(integer_temp, used_result_nonzero_components),
+                dxbc::Src::R(integer_temp), dxbc::Src::LF(32767.0f), dxbc::Src::LF(65535.0f));
+      a_.OpMul(dxbc::Dest::R(system_temp_result_, used_result_nonzero_components),
+               dxbc::Src::R(system_temp_result_), dxbc::Src::R(integer_temp));
+      a_.OpEndIf();
+      // Release integer_temp.
+      PopSystemTemp();
     }
     if (signs_temp != UINT32_MAX) {
       PopSystemTemp();

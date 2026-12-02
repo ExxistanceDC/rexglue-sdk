@@ -79,6 +79,7 @@ namespace shaders {
 #include "../shaders/bytecode/d3d12_5_1/resolve_full_64bpp_scaled_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/resolve_full_8bpp_cs.h"
 #include "../shaders/bytecode/d3d12_5_1/resolve_full_8bpp_scaled_cs.h"
+#include "../shaders/bytecode/d3d12_6_0/resolve_clamp_signed_16_cs.h"
 }  // namespace shaders
 
 const D3D12RenderTargetCache::ResolveCopyShaderCode
@@ -365,6 +366,15 @@ bool D3D12RenderTargetCache::Initialize() {
         rex::string::to_utf16(resolve_copy_shader_info.debug_name);
     resolve_copy_pipeline->SetName(reinterpret_cast<LPCWSTR>(resolve_copy_pipeline_name.c_str()));
     resolve_copy_pipelines_[i] = resolve_copy_pipeline;
+  }
+  if (!draw_resolution_scaled) {
+    resolve_clamp_signed_16_pipeline_ = ui::d3d12::util::CreateComputePipeline(
+        device, shaders::resolve_clamp_signed_16_cs, sizeof(shaders::resolve_clamp_signed_16_cs),
+        resolve_copy_root_signature_);
+    if (resolve_clamp_signed_16_pipeline_ == nullptr) {
+      // Only signed integer 16-bit copies above 32767 are affected.
+      REXGPU_WARN("D3D12RenderTargetCache: Failed to create the resolve signed 16-bit clamp pipeline");
+    }
   }
 
   // Using the cvar on emulator initialization so used pipelines are consistent
@@ -1029,6 +1039,7 @@ void D3D12RenderTargetCache::Shutdown(bool from_destructor) {
   for (size_t i = 0; i < rex::countof(resolve_copy_pipelines_); ++i) {
     ui::d3d12::util::ReleaseAndNull(resolve_copy_pipelines_[i]);
   }
+  ui::d3d12::util::ReleaseAndNull(resolve_clamp_signed_16_pipeline_);
   ui::d3d12::util::ReleaseAndNull(resolve_copy_root_signature_);
 
   ui::d3d12::util::ReleaseAndNull(edram_buffer_descriptor_heap_);
@@ -1306,6 +1317,38 @@ bool D3D12RenderTargetCache::Resolve(const memory::Memory& memory, D3D12SharedMe
           if (draw_resolution_scaled) {
             texture_cache.MarkCurrentScaledResolveRangeUAVWritesCommitNeeded();
           } else {
+            shared_memory.MarkUAVWritesCommitNeeded();
+          }
+
+          // Signed 16-bit integers were packed as unsigned ones: clamp to 32767.
+          ui::d3d12::util::DescriptorCpuGpuHandlePair descriptor_clamp;
+          if (resolve_info.clamp_signed_integer_16 && !draw_resolution_scaled &&
+              resolve_clamp_signed_16_pipeline_ &&
+              (bindless_resources_used_ ||
+               command_processor_.RequestOneUseSingleViewDescriptors(1, &descriptor_clamp))) {
+            if (bindless_resources_used_) {
+              descriptor_clamp = command_processor_.GetSharedMemoryUintPow2BindlessUAVHandlePair(2);
+            } else {
+              shared_memory.WriteUintPow2UAVDescriptor(descriptor_clamp.first, 2);
+            }
+            shared_memory.UseForWriting();
+            command_list.D3DSetComputeRootDescriptorTable(1, descriptor_clamp.second);
+            command_processor_.SetExternalPipeline(resolve_clamp_signed_16_pipeline_);
+            command_processor_.SubmitBarriers();
+            // Every swap but 16-in-32 reverses the bytes of each 16-bit half.
+            const xenos::Endian128 endian = resolve_info.copy_dest_info.copy_dest_endian;
+            const uint32_t byte_swapped =
+                uint32_t(endian != xenos::Endian128::kNone && endian != xenos::Endian128::k16in32);
+            const uint32_t dword_end =
+                (resolve_info.copy_dest_extent_start + resolve_info.copy_dest_extent_length) >> 2;
+            // At most 65535 groups of 64 per dispatch.
+            for (uint32_t first = resolve_info.copy_dest_extent_start >> 2; first < dword_end;
+                 first += 65535 * 64) {
+              const uint32_t clamp_constants[] = {first, std::min(dword_end - first, 65535u * 64),
+                                                  byte_swapped};
+              command_list.D3DSetComputeRoot32BitConstants(0, 3, clamp_constants, 0);
+              command_list.D3DDispatch((clamp_constants[1] + 63) / 64, 1, 1);
+            }
             shared_memory.MarkUAVWritesCommitNeeded();
           }
 

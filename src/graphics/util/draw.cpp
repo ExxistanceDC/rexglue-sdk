@@ -1039,6 +1039,7 @@ bool GetResolveInfo(const RegisterFile& regs, const void* rectangle_vertices,
       REXCVAR_GET(half_pixel_offset) &&
       regs.Get<reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero;
   int32_t exp_bias = is_depth ? 0 : rb_copy_dest_info.copy_dest_exp_bias;
+  info_out.clamp_signed_integer_16 = false;
   ResolveEdramInfo depth_edram_info;
   depth_edram_info.packed = 0;
   if (is_depth || rb_copy_control.depth_clear_enable) {
@@ -1081,6 +1082,23 @@ bool GetResolveInfo(const RegisterFile& regs, const void* rectangle_vertices,
       // requested exponent bias is 27 or above, but it's a hack anyway, no need
       // to create a new copy info structure with one more bit just for this).
       exp_bias = std::min(exp_bias + int32_t(5), int32_t(31));
+    }
+    // The resolve shaders pack k_16, k_16_16 and k_16_16_16_16 destinations as unsigned
+    // normalized (saturate, then * 65535) whatever RB_COPY_DEST_INFO.copy_dest_number says.
+    // Forza Motorsport 4 copies its k_16_16 variance shadow map with exp bias 10 into a signed
+    // integer k_16_16 texture (the EDRAM values bit for bit); packed as unsigned normalized,
+    // every texel saturated. Integer destinations are scaled into that range instead: v * 2^-16
+    // packs to round(v * 65535 / 65536), which is v for 0 <= v <= 32768 (negative integers are
+    // not representable this way). Signed integers above 32767 must clamp to 32767: the backend
+    // runs ResolveInfo::ClampSignedInteger16 over the destination afterwards.
+    if ((rb_copy_dest_info.copy_dest_number == xenos::SurfaceNumberFormat::kSignedInteger ||
+         rb_copy_dest_info.copy_dest_number == xenos::SurfaceNumberFormat::kUnsignedInteger) &&
+        (dest_format == xenos::TextureFormat::k_16 ||
+         dest_format == xenos::TextureFormat::k_16_16 ||
+         dest_format == xenos::TextureFormat::k_16_16_16_16)) {
+      exp_bias = std::max(exp_bias - int32_t(16), int32_t(-32));
+      info_out.clamp_signed_integer_16 =
+          rb_copy_dest_info.copy_dest_number == xenos::SurfaceNumberFormat::kSignedInteger;
     }
     info_out.color_original_base = color_info.color_base;
   } else {

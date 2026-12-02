@@ -518,6 +518,10 @@ struct ResolveInfo {
   // dropped.
   uint32_t copy_dest_extent_start;
   uint32_t copy_dest_extent_length;
+  // The copy writes signed 16-bit integers as unsigned ones (see GetResolveInfo): after it, every
+  // 16-bit component of the destination extent at 0x8000 or above (in guest byte order,
+  // copy_dest_info.copy_dest_endian) must be clamped to 0x7FFF.
+  bool clamp_signed_integer_16;
 
   // The clear shaders always write to a uint4 view of EDRAM.
   uint32_t rb_depth_clear;
