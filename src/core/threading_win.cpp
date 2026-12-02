@@ -96,9 +96,22 @@ void SyncMemory() {
 void Sleep(std::chrono::microseconds duration) {
   if (duration.count() < 100) {
     MaybeYield();
-  } else {
-    ::Sleep(static_cast<DWORD>(duration.count() / 1000));
+    return;
   }
+  // Below a few milliseconds a high-resolution waitable timer (one per thread): ::Sleep rounds to
+  // the system timer, so Sleep(1 ms) took about 2.2 ms - the GPU command processor's polls
+  // (WAIT_REG_MEM) woke that late after the guest's value was set.
+  if (duration < std::chrono::milliseconds(4)) {
+    thread_local HANDLE timer = CreateWaitableTimerExW(
+        nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    LARGE_INTEGER due;
+    due.QuadPart = -static_cast<LONGLONG>(duration.count()) * 10;  // relative, 100 ns units
+    if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+      WaitForSingleObject(timer, INFINITE);
+      return;
+    }
+  }
+  ::Sleep(static_cast<DWORD>(duration.count() / 1000));
 }
 
 SleepResult AlertableSleep(std::chrono::microseconds duration) {

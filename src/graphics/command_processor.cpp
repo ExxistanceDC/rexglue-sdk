@@ -43,6 +43,9 @@
 #include <rex/system/user_module.h>
 
 REXCVAR_DEFINE_BOOL(vsync, true, "GPU", "Enable vertical sync");
+REXCVAR_DEFINE_INT32(gpu_wait_reg_mem_poll_us, 250, "GPU",
+                     "WAIT_REG_MEM: microseconds between polls of an unmet condition (0 = the "
+                     "packet's own interval, a millisecond or more)");
 REXCVAR_DEFINE_BOOL(gpu_log_wait_reg_mem, false, "GPU",
                     "Diagnostic: every 5 s, log the WAIT_REG_MEM packets by what they poll - how "
                     "many, how many slept and how long they waited");
@@ -1317,7 +1320,14 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
           // User wants it fast and dangerous.
           rex::thread::MaybeYield();
         } else {
-          rex::thread::Sleep(std::chrono::milliseconds(wait / 0x100));
+          // gpu_wait_reg_mem_poll_us (default 250 us) instead of the packet's own interval
+          // (wait / 0x100 ms): Forza Motorsport 4's frames wait here twice for a value its CPU side
+          // writes (its swap pacing), and a late wake-up delays the whole next frame - with a
+          // heavy frame, past the next vblank.
+          const int poll_us = REXCVAR_GET(gpu_wait_reg_mem_poll_us);
+          rex::thread::Sleep(poll_us > 0
+                                 ? std::chrono::microseconds(poll_us)
+                                 : std::chrono::microseconds(std::chrono::milliseconds(wait / 0x100)));
           ++sleeps;
         }
         rex::thread::SyncMemory();
