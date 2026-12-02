@@ -762,6 +762,13 @@ void Window::OnMinimized(WindowDestructionReceiver& destruction_receiver) {
 }
 
 void Window::OnRestored(WindowDestructionReceiver& destruction_receiver) {
+  // The presenter's surface had no area while minimized: a connection made then (the swap chain
+  // switching to HDR10 as the first frames arrive with the window started minimized) is left
+  // waiting for a size change, and SDL reports none on a restore to the same size - the game kept
+  // drawing but presented nothing. Look at the connection again now.
+  if (presenter_surface_) {
+    presenter_->OnSurfaceResizeFromUIThread();
+  }
   if (!CanSendEventsToListeners()) {
     return;
   }

@@ -421,6 +421,22 @@ void Presenter::OnSurfaceResizeFromUIThread() {
 }
 
 void Presenter::PaintFromUIThread(bool force_paint) {
+  // A connection left waiting for the surface to have an area again (it had none while the window
+  // was minimized): try again at a paint - the window's restore can come before its client area is
+  // back, and no size change follows when the size is the same as before (the game then drew on
+  // but presented nothing).
+  if (surface_ && paint_mode_ == PaintMode::kNone &&
+      surface_paint_connection_state_ == SurfacePaintConnectionState::kUnconnectedRetryAtStateChange) {
+    uint32_t width = 0, height = 0;
+    if (surface_->GetSize(width, height) && width && height) {
+      bool repaint = false;
+      UpdateSurfacePaintConnectionFromUIThread(&repaint, true);
+      if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable) {
+        REXLOG_INFO("Presenter: painting to the window again (its surface has an area again)");
+        force_paint = true;
+      }
+    }
+  }
   // If there is no surface, this will be a no-op, nothing outdated, nothing to
   // paint. However, an explicit monitor check is needed because UI framerate
   // limiting may be tied to signals from the OS for the monitor - but painting
