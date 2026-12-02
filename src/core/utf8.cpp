@@ -204,11 +204,38 @@ bool utf8_equal_z(const std::string_view left, const std::string_view right) {
   return (left_it == left_end || *left_it == 0) && (right_it == right_end || *right_it == 0);
 }
 
+// Plain ASCII: case-insensitive comparisons need no UTF-8 decoding (guest paths almost always are;
+// the VFS compares every path with every mounted device and symbolic link).
+static bool is_ascii(const std::string_view view) {
+  for (const char c : view) {
+    if (static_cast<unsigned char>(c) >= 0x80) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static char lower_ascii_byte(const char c) {
+  return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c;
+}
+
+static bool equal_ascii_bytes_case(const std::string_view left, const std::string_view right) {
+  for (size_t i = 0; i < left.size(); ++i) {
+    if (lower_ascii_byte(left[i]) != lower_ascii_byte(right[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool utf8_equal_case(const std::string_view left, const std::string_view right) {
   if (!left.size()) {
     return !right.size();
   } else if (!right.size()) {
     return false;
+  }
+  if (is_ascii(left) && is_ascii(right)) {
+    return left.size() == right.size() && equal_ascii_bytes_case(left, right);
   }
   auto [left_begin, left_end] = make_citer(left);
   auto [right_begin, right_end] = make_citer(right);
@@ -386,6 +413,17 @@ bool utf8_starts_with_case(const std::string_view haystack, const std::string_vi
     return true;
   } else if (haystack.empty()) {
     return false;
+  }
+  // An ASCII needle: its code points are its bytes, and the haystack's first as many code points
+  // are its first as many bytes if those are ASCII.
+  if (is_ascii(needle)) {
+    if (haystack.size() < needle.size()) {
+      return false;
+    }
+    const std::string_view head = haystack.substr(0, needle.size());
+    if (is_ascii(head)) {
+      return equal_ascii_bytes_case(needle, head);
+    }
   }
 
   auto [haystack_begin, haystack_end] = make_citer(haystack);

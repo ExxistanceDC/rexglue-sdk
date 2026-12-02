@@ -11,8 +11,12 @@
 
 #pragma once
 
+#include <mutex>
+#include <optional>
 #include <string>
+#include <unordered_map>
 
+#include <rex/filesystem.h>
 #include <rex/filesystem/device.h>
 
 namespace rex::filesystem {
@@ -48,6 +52,20 @@ class HostPathDevice : public Device {
 
  private:
   void PopulateEntry(HostPathEntry* parent_entry);
+
+  // The case-insensitive fallback of ResolvePath: the entry of `directory` whose name equals
+  // `name` ignoring ASCII case. From an index of the directory's host entries, listed once and
+  // listed again only when the directory's write time changes (an entry added, removed or
+  // renamed), so a name looked up again - a miss most of all - costs no directory listing.
+  std::optional<FileInfo> FindCaseInsensitive(const std::filesystem::path& directory,
+                                              std::string_view name);
+  struct DirectoryIndex {
+    bool built = false;
+    uint64_t write_timestamp = 0;
+    std::unordered_map<std::string, FileInfo> by_folded_name;  // utf8_lower_ascii(name)
+  };
+  std::mutex directory_index_mutex_;
+  std::unordered_map<std::string, DirectoryIndex> directory_index_;  // by host path (UTF-8)
 
   std::string name_;
   std::filesystem::path host_path_;
