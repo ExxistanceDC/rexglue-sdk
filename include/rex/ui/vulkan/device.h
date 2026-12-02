@@ -199,6 +199,9 @@ class VulkanDevice {
     bool ext_1_3_KHR_maintenance4 = false;  // #414
     // Has optional features not implied by this being true.
     bool ext_1_3_KHR_dynamic_rendering = false;  // #55
+    // Enabled with vulkan_enable_all_features only (for a host renderer sharing the device).
+    bool ext_EXT_conditional_rendering = false;  // #82
+    bool ext_EXT_sample_locations = false;       // #144
   };
 
   const Extensions& extensions() const { return extensions_; }

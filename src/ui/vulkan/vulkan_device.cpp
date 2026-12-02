@@ -40,6 +40,11 @@ REXCVAR_DEFINE_BOOL(vulkan_require_fill_mode_non_solid, !REX_PLATFORM_MAC, "UI/V
                     "Require fillModeNonSolid support for Vulkan GPU emulation (disable to "
                     "allow fallback to solid fill for line/point polygon modes)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(vulkan_enable_all_features, false, "UI/Vulkan",
+                    "Enable every Vulkan 1.0-1.3 feature the device supports, and conditional "
+                    "rendering and sample locations where present, for a renderer of the host's "
+                    "that shares the device (GPU emulation devices only)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace rex {
 namespace ui {
@@ -236,6 +241,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       XE_UI_VULKAN_STRUCT_EXTENSION(EXT_custom_border_color)
       // Required for true null descriptors in bindless texture bindings.
       XE_UI_VULKAN_STRUCT_EXTENSION(EXT_robustness2)
+      if (REXCVAR_GET(vulkan_enable_all_features)) {
+        XE_UI_VULKAN_STRUCT_EXTENSION(EXT_conditional_rendering)
+        XE_UI_VULKAN_STRUCT_EXTENSION(EXT_sample_locations)
+      }
     }
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
       // #237.
@@ -302,9 +311,16 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 
   VkPhysicalDeviceFeatures2 supported_features_2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
 
+  VulkanFeatures<VkPhysicalDeviceVulkan11Features,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES>
+      features_1_1;
   VulkanFeatures<VkPhysicalDeviceVulkan12Features,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES>
       features_1_2;
+  VulkanFeatures<VkPhysicalDeviceConditionalRenderingFeaturesEXT,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT>
+      features_EXT_conditional_rendering;
+  const bool all_features = with_gpu_emulation && REXCVAR_GET(vulkan_enable_all_features);
   VulkanFeatures<VkPhysicalDeviceVulkan13Features,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES>
       features_1_3;
@@ -339,6 +355,12 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   if (get_physical_device_properties2_supported) {
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
       features_1_2.Link(supported_features_2, device_create_info);
+      if (all_features) {
+        features_1_1.Link(supported_features_2, device_create_info);
+      }
+    }
+    if (device->extensions_.ext_EXT_conditional_rendering) {
+      features_EXT_conditional_rendering.Link(supported_features_2, device_create_info);
     }
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0)) {
       features_1_3.Link(supported_features_2, device_create_info);
@@ -729,6 +751,34 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     if (with_gpu_emulation) {
       XE_UI_VULKAN_FEATURE_2(features_EXT_robustness2, nullDescriptor)
     }
+  }
+
+  // vulkan_enable_all_features: everything the device has, for a renderer of the host's sharing
+  // this device (FM4ever's native renderer builds its pipelines from D3D shaders converted to
+  // SPIR-V, which use features of every version: draw parameters, the Vulkan memory model, buffer
+  // device addresses, demote to helper invocation; and timeline semaphores and synchronization2).
+  // The properties above stay what this backend itself uses. Protected memory stays off (no
+  // protected queue is made).
+  if (all_features) {
+    auto enable_all = [](auto& features) {
+      void* const next = features.enabled.pNext;
+      features.enabled = features.supported;
+      features.enabled.pNext = next;
+    };
+    enabled_features = supported_features;
+    if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
+      enable_all(features_1_1);
+      features_1_1.enabled.protectedMemory = VK_FALSE;
+      enable_all(features_1_2);
+    }
+    if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0)) {
+      enable_all(features_1_3);
+    }
+    if (device->extensions_.ext_EXT_conditional_rendering) {
+      features_EXT_conditional_rendering.enabled.conditionalRendering =
+          features_EXT_conditional_rendering.supported.conditionalRendering;
+    }
+    REXLOG_INFO("* every supported feature (vulkan_enable_all_features)");
   }
 
 #undef XE_UI_VULKAN_LIMIT
