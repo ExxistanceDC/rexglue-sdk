@@ -21,6 +21,7 @@
 #include <type_traits>
 
 #include <rex/assert.h>
+#include <rex/base_types.h>
 #include <rex/platform.h>
 
 // Check for mixed endian
@@ -116,21 +117,8 @@ template <typename T>
 inline constexpr bool is_be_type_v = is_be_type<T>::value;
 
 //=============================================================================
-// Basic Integer Types
+// Basic Integer Types (u8 .. f64: rex/base_types.h)
 //=============================================================================
-
-using u8 = uint8_t;
-using u16 = uint16_t;
-using u32 = uint32_t;
-using u64 = uint64_t;
-
-using i8 = int8_t;
-using i16 = int16_t;
-using i32 = int32_t;
-using i64 = int64_t;
-
-using f32 = float;
-using f64 = double;
 
 static_assert(sizeof(f32) == 4, "float must be 4 bytes");
 static_assert(sizeof(f64) == 8, "double must be 8 bytes");
@@ -382,19 +370,8 @@ struct mapped_ptr_inner_type<MappedPtr<T>> {
 }  // namespace rex
 
 //=============================================================================
-// Global Namespace Exports
+// Global Namespace Exports (u8 .. f64: rex/base_types.h)
 //=============================================================================
-
-using u8 = rex::u8;
-using i8 = rex::i8;
-using u16 = rex::u16;
-using i16 = rex::i16;
-using u32 = rex::u32;
-using i32 = rex::i32;
-using u64 = rex::u64;
-using i64 = rex::i64;
-using f32 = rex::f32;
-using f64 = rex::f64;
 
 using be_u16 = rex::be_u16;
 using be_u32 = rex::be_u32;

@@ -97,6 +97,9 @@ struct RecompilerConfig {
   bool nonArgumentRegistersAsLocalVariables = false;
   bool nonVolatileRegistersAsLocalVariables = false;
   bool generateExceptionHandlers = false;  ///< Generate SEH exception handler wrappers
+  /// Generated code for Clang alone: no C or C++ library, no SDK runtime headers; it calls the
+  /// runtime through rex/ppc/guest_runtime.h. From the manifest's [project] freestanding.
+  bool freestanding = false;
 
   // === Analysis tuning (optional) ===
   uint32_t maxJumpExtension = 65536;  ///< Max bytes to extend function for jump table targets

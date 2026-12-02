@@ -29,7 +29,7 @@
 // SDK Headers
 //=============================================================================
 
-#include <rex/ppc.h>
+{% if freestanding %}{% include "codegen/_pch_freestanding_headers.inja" %}{% else %}#include <rex/ppc.h>
 #include <rex/image_info.h>
 #include <rex/logging.h>
 #include <rex/chrono/clock.h>
@@ -44,7 +44,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
-
+{% endif %}
 //=============================================================================
 // Image Info
 //=============================================================================
@@ -150,7 +150,8 @@ extern PPCFuncMapping PPCFuncMappings[];
 // MMIO
 //=============================================================================
 
-#define REX_IS_MMIO_ADDR(addr) ((addr) >= 0x7F000000u && (addr) < 0x80000000u)
+{% if freestanding %}{% include "codegen/_pch_freestanding_mmio.inja" %}
+{% else %}#define REX_IS_MMIO_ADDR(addr) ((addr) >= 0x7F000000u && (addr) < 0x80000000u)
 
 #define REX_MM_STORE_U8(addr, val)                                                         \
   do {                                                                                     \
@@ -238,7 +239,7 @@ extern PPCFuncMapping PPCFuncMappings[];
          })                                                                          \
        : __builtin_bswap64(*(volatile u64*)(base + (addr) + REX_PHYS_HOST_OFFSET(addr))))
 
-//=============================================================================
+{% endif %}//=============================================================================
 // Function Dispatch
 //=============================================================================
 
@@ -253,7 +254,7 @@ extern PPCFuncMapping PPCFuncMappings[];
 #define REX_SET_FLUSH_MODE(enable) \
   do { if (enable) ctx.fpscr.enableFlushMode(); else ctx.fpscr.disableFlushMode(); } while (0)
 
-//=============================================================================
+{% if freestanding %}{% include "codegen/_pch_freestanding_misc.inja" %}{% else %}//=============================================================================
 // Misc
 //=============================================================================
 
@@ -333,3 +334,4 @@ inline std::atomic<i32>& ppc_global_lock_count_() {
     assert(old_count_ >= 1 && "LeaveGlobalLock called without matching EnterGlobalLock"); \
     rex::thread::global_critical_region::mutex().unlock();                                \
   } while (0)
+{% endif %}

@@ -3,16 +3,17 @@
 //=============================================================================
 
 #include "{{ project }}_init.h"
-#include <rex/system/function_dispatcher.h>
-
+{% if not freestanding %}#include <rex/system/function_dispatcher.h>
+{% endif %}
 // Registration walks PPCFuncMappings (emitted in {{ project }}_init.cpp with the same
 // function filter) instead of emitting one SetFunction call per function: a single
 // function with hundreds of thousands of calls exhausts the compiler's memory.
 static void RegisterFromMappings(rex::runtime::IModuleRegistrar* registrar) {
   for (const PPCFuncMapping* m = PPCFuncMappings; m->guest != 0; ++m) {
     if (m->host) {
-      registrar->SetFunction(static_cast<uint32_t>(m->guest), m->host);
-    }
+{% if freestanding %}      rexrt_registrar_set_function(registrar, static_cast<uint32_t>(m->guest), m->host);
+{% else %}      registrar->SetFunction(static_cast<uint32_t>(m->guest), m->host);
+{% endif %}    }
   }
 }
 

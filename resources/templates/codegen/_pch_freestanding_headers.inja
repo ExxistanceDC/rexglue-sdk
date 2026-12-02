@@ -1,0 +1,71 @@
+// Freestanding ([project] freestanding = true): Clang or GCC and their own headers build this
+// code alone, with no C or C++ library and no SDK runtime headers. The PPC context and helpers
+// come from freestanding-clean SDK headers; everything else is a plain C call into the runtime
+// (rex/ppc/guest_runtime.h) or a compiler builtin.
+
+#if defined(__APPLE__) && defined(__MACH__)
+#define REX_PLATFORM_MAC 1
+#define REX_PLATFORM_WIN32 0
+#elif defined(_WIN32)
+#define REX_PLATFORM_MAC 0
+#define REX_PLATFORM_WIN32 1
+#else
+#define REX_PLATFORM_MAC 0
+#define REX_PLATFORM_WIN32 0
+#endif
+#if defined(_M_ARM64) || defined(__aarch64__)
+#define REX_ARCH_ARM64 1
+#else
+#define REX_ARCH_ARM64 0
+#endif
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <rex/image_info.h>
+#include <rex/ppc/context.h>
+#include <rex/ppc/func.h>
+#include <rex/ppc/guest_runtime.h>
+#include <rex/ppc/intrinsics.h>
+
+#if __STDC_HOSTED__
+// Compiled hosted after all (a build with the C++ library): the library has these names.
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#else
+// The few C++ library names the generated code spells, as builtins. There is no C++ library in
+// a freestanding build, so nothing else defines them.
+namespace std {
+inline double fma(double a, double b, double c) { return __builtin_fma(a, b, c); }
+inline float fma(float a, float b, float c) { return __builtin_fmaf(a, b, c); }
+inline bool isnan(double x) { return __builtin_isnan(x); }
+inline bool isnan(float x) { return __builtin_isnan(x); }
+enum memory_order { memory_order_seq_cst = __ATOMIC_SEQ_CST };
+inline void atomic_thread_fence(memory_order) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+}  // namespace std
+inline double sqrt(double x) { return __builtin_sqrt(x); }
+
+// What the compiler or the generated code may call by name; the runtime provides them.
+extern "C" {
+void* memset(void* dst, int value, size_t size);
+void* memcpy(void* dst, const void* src, size_t size);
+void* memmove(void* dst, const void* src, size_t size);
+int memcmp(const void* a, const void* b, size_t size);
+float log2f(float x);
+}
+#if defined(_WIN32)
+// The module links no C runtime: these names go to the runtime's exports, and the floating-point
+// marker the compiler references is defined here once.
+#pragma comment(linker, "/alternatename:memset=rexrt_memset")
+#pragma comment(linker, "/alternatename:memcpy=rexrt_memcpy")
+#pragma comment(linker, "/alternatename:memmove=rexrt_memmove")
+#pragma comment(linker, "/alternatename:memcmp=rexrt_memcmp")
+#pragma comment(linker, "/alternatename:fma=rexrt_fma")
+#pragma comment(linker, "/alternatename:fmaf=rexrt_fmaf")
+#pragma comment(linker, "/alternatename:sqrt=rexrt_sqrt")
+#pragma comment(linker, "/alternatename:sqrtf=rexrt_sqrtf")
+#pragma comment(linker, "/alternatename:log2f=rexrt_log2f")
+extern "C" __declspec(selectany) int _fltused = 0;
+#endif
+#endif

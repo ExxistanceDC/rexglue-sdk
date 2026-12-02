@@ -3,7 +3,8 @@
 
 {% for mod in dll_modules %}
 # DLL module: {{ mod.target_name }}
-if(EXISTS "{{ cmake_var("CMAKE_CURRENT_SOURCE_DIR") }}/{{ mod.output_dir }}/sources.cmake")
+{% if freestanding %}# Freestanding code may be built outside CMake (set REXGLUE_EXTERNAL_GUEST_BUILD): Clang alone.
+if(NOT REXGLUE_EXTERNAL_GUEST_BUILD AND EXISTS "{{ cmake_var("CMAKE_CURRENT_SOURCE_DIR") }}/{{ mod.output_dir }}/sources.cmake"){% else %}if(EXISTS "{{ cmake_var("CMAKE_CURRENT_SOURCE_DIR") }}/{{ mod.output_dir }}/sources.cmake"){% endif %}
     set(_REXGLUE_RESTORE_GENERATED_SOURCES FALSE)
     if(DEFINED GENERATED_SOURCES)
         set(_REXGLUE_PREVIOUS_GENERATED_SOURCES {{ cmake_var("GENERATED_SOURCES") }})

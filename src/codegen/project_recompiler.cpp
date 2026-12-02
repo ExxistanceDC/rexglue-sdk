@@ -487,6 +487,7 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
   {
     nlohmann::json registryData;
     registryData["project"] = manifest_.projectName;
+    registryData["freestanding"] = manifest_.entrypoint.recompiler.freestanding;
 
     auto& dllArray = registryData["dll_modules"];
     dllArray = nlohmann::json::array();
@@ -526,6 +527,7 @@ Result<void> ProjectRecompiler::Run(const ProjectRecompilerOptions& opts) {
   {
     nlohmann::json dllTargetsData;
     dllTargetsData["project"] = manifest_.projectName;
+    dllTargetsData["freestanding"] = manifest_.entrypoint.recompiler.freestanding;
     auto& dllTargetsArray = dllTargetsData["dll_modules"];
     dllTargetsArray = nlohmann::json::array();
     for (size_t i = 0; i < dllModules.size(); ++i) {

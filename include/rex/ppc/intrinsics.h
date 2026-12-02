@@ -13,9 +13,11 @@
 
 #pragma once
 
-#include <climits>
+// No C++ library in freestanding code; a hosted build includes <cmath> first for SIMDe (fpscr.h).
+#include <limits.h>
+#if __STDC_HOSTED__
 #include <cmath>
-#include <cstring>
+#endif
 
 #include <simde/x86/avx.h>
 #include <simde/x86/avx2.h>
@@ -26,7 +28,7 @@
 #include <arm_neon.h>
 #endif
 
-#include <rex/types.h>
+#include <rex/base_types.h>
 
 namespace rex::ppc {
 
@@ -290,8 +292,8 @@ inline simde__m128i simde_mm_vslo(simde__m128i a, simde__m128i b) {
 #if defined(__x86_64__) || defined(_M_X64)
   alignas(16) uint8_t src[16], dst[16];
   simde_mm_store_si128((simde__m128i*)src, a);
-  memset(dst, 0, sizeof(dst));
-  memcpy(dst + shift_bytes, src, 16 - shift_bytes);
+  REX_MEMSET(dst, 0, sizeof(dst));
+  REX_MEMCPY(dst + shift_bytes, src, 16 - shift_bytes);
   return simde_mm_load_si128((simde__m128i*)dst);
 #elif defined(__aarch64__) || defined(_M_ARM64)
   // ARM64 NEON implementation using memory for conversion
@@ -299,7 +301,7 @@ inline simde__m128i simde_mm_vslo(simde__m128i a, simde__m128i b) {
   uint8_t dst[16] = {0};
 
   simde_mm_store_si128((simde__m128i*)src, a);
-  memcpy(dst + shift_bytes, src, 16 - shift_bytes);
+  REX_MEMCPY(dst + shift_bytes, src, 16 - shift_bytes);
 
   return simde_mm_load_si128((simde__m128i*)dst);
 #else
@@ -321,8 +323,8 @@ inline simde__m128i simde_mm_vsro(simde__m128i a, simde__m128i b) {
 #if defined(__x86_64__) || defined(_M_X64)
   alignas(16) uint8_t src[16], dst[16];
   simde_mm_store_si128((simde__m128i*)src, a);
-  memset(dst, 0, sizeof(dst));
-  memcpy(dst, src + shift_bytes, 16 - shift_bytes);
+  REX_MEMSET(dst, 0, sizeof(dst));
+  REX_MEMCPY(dst, src + shift_bytes, 16 - shift_bytes);
   return simde_mm_load_si128((simde__m128i*)dst);
 #elif defined(__aarch64__) || defined(_M_ARM64)
   // ARM64 NEON implementation using memory for conversion
@@ -330,7 +332,7 @@ inline simde__m128i simde_mm_vsro(simde__m128i a, simde__m128i b) {
   uint8_t dst[16] = {0};
 
   simde_mm_store_si128((simde__m128i*)src, a);
-  memcpy(dst, src + shift_bytes, 16 - shift_bytes);
+  REX_MEMCPY(dst, src + shift_bytes, 16 - shift_bytes);
 
   return simde_mm_load_si128((simde__m128i*)dst);
 #else

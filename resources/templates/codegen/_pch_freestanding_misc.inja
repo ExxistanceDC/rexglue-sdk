@@ -1,0 +1,45 @@
+//=============================================================================
+// Misc
+//=============================================================================
+
+#define REX_UNIMPLEMENTED(addr, opcode) \
+  rexrt_unimplemented((addr), "Unimplemented PPC instruction: " opcode)
+
+#define REX_QUERY_TIMEBASE() rexrt_query_guest_tick_count()
+
+//=============================================================================
+// Setjmp/Longjmp
+//
+// The compiler's own setjmp runs in the calling function's frame; the per-thread
+// buffers live in the runtime. __builtin_setjmp returns 1 after a jump, so the
+// value longjmp passes goes through the runtime. Unlike the C library's longjmp
+// it does not unwind the host frames it skips (guest code has no destructors).
+//=============================================================================
+
+#define ppc_setjmp(guest_buf_addr) \
+  (__builtin_setjmp(rexrt_jmpbuf((guest_buf_addr))) ? rexrt_jmpval_take() : 0)
+
+[[noreturn]] __attribute__((noinline)) inline void ppc_longjmp(u32 guest_buf_addr, int val) {
+  void** buf = rexrt_jmpbuf_find(guest_buf_addr);
+  if (!buf) {
+    rexrt_abort();
+  }
+  rexrt_jmpval_set(val ? val : 1);
+  __builtin_longjmp(buf, 1);
+}
+
+//=============================================================================
+// Trap Handling
+//=============================================================================
+
+inline void ppc_trap(PPCContext& ctx, u8* base, u16 trap_type) {
+  rexrt_trap(&ctx, base, trap_type);
+}
+
+//=============================================================================
+// Interrupt Locks (one count in the runtime for every module)
+//=============================================================================
+
+#define REX_CHECK_GLOBAL_LOCK() rexrt_global_lock_check()
+#define REX_ENTER_GLOBAL_LOCK() rexrt_global_lock_enter()
+#define REX_LEAVE_GLOBAL_LOCK() rexrt_global_lock_leave()

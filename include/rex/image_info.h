@@ -11,7 +11,7 @@
 
 #pragma once
 
-#include <rex/types.h>
+#include <rex/base_types.h>
 
 struct PPCFuncMapping;
 

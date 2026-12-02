@@ -13,13 +13,12 @@
 
 #pragma once
 
-#include <bit>
-#include <cstdint>
-#include <cstring>
+// No C++ library: the freestanding generated code includes this (builtins instead).
+#include <stdint.h>
 
+#include <rex/base_types.h>
 #include <rex/platform/fpscr.h>
 #include <rex/ppc/func.h>
-#include <rex/types.h>
 
 #include <simde/x86/avx.h>
 #include <simde/x86/sse.h>
@@ -29,10 +28,10 @@
 // Pack/Unpack Constants (NORMPACKED32 - 2:10:10:10 format)
 //=============================================================================
 
-constexpr float kPack2101010_Min10 = std::bit_cast<float>(0x403FFE01u);
-constexpr float kPack2101010_Max10 = std::bit_cast<float>(0x404001FFu);
-constexpr float kPack2101010_Min2 = std::bit_cast<float>(0x40400000u);
-constexpr float kPack2101010_Max2 = std::bit_cast<float>(0x40400003u);
+constexpr float kPack2101010_Min10 = __builtin_bit_cast(float, 0x403FFE01u);
+constexpr float kPack2101010_Max10 = __builtin_bit_cast(float, 0x404001FFu);
+constexpr float kPack2101010_Min2 = __builtin_bit_cast(float, 0x40400000u);
+constexpr float kPack2101010_Max2 = __builtin_bit_cast(float, 0x40400003u);
 
 namespace rex::ppc {
 
@@ -448,32 +447,32 @@ struct alignas(0x40) PPCContext {
       64 * sizeof(PPCVRegister) + 3 * sizeof(PPCCRRegister) + sizeof(PPCFPSCRRegister);
 
   inline void SaveNonVolatiles(uint8_t* dst) const {
-    std::memcpy(dst, &r14, 18 * sizeof(PPCRegister));
+    REX_MEMCPY(dst, &r14, 18 * sizeof(PPCRegister));
     dst += 18 * sizeof(PPCRegister);
-    std::memcpy(dst, &f14, 18 * sizeof(PPCRegister));
+    REX_MEMCPY(dst, &f14, 18 * sizeof(PPCRegister));
     dst += 18 * sizeof(PPCRegister);
-    std::memcpy(dst, &v14, 18 * sizeof(PPCVRegister));
+    REX_MEMCPY(dst, &v14, 18 * sizeof(PPCVRegister));
     dst += 18 * sizeof(PPCVRegister);
-    std::memcpy(dst, &v64, 64 * sizeof(PPCVRegister));
+    REX_MEMCPY(dst, &v64, 64 * sizeof(PPCVRegister));
     dst += 64 * sizeof(PPCVRegister);
-    std::memcpy(dst, &cr2, 3 * sizeof(PPCCRRegister));
+    REX_MEMCPY(dst, &cr2, 3 * sizeof(PPCCRRegister));
     dst += 3 * sizeof(PPCCRRegister);
-    std::memcpy(dst, &fpscr, sizeof(PPCFPSCRRegister));
+    REX_MEMCPY(dst, &fpscr, sizeof(PPCFPSCRRegister));
   }
 
   inline void RestoreNonVolatiles(const uint8_t* src) {
-    std::memcpy(&r14, src, 18 * sizeof(PPCRegister));
+    REX_MEMCPY(&r14, src, 18 * sizeof(PPCRegister));
     src += 18 * sizeof(PPCRegister);
-    std::memcpy(&f14, src, 18 * sizeof(PPCRegister));
+    REX_MEMCPY(&f14, src, 18 * sizeof(PPCRegister));
     src += 18 * sizeof(PPCRegister);
-    std::memcpy(&v14, src, 18 * sizeof(PPCVRegister));
+    REX_MEMCPY(&v14, src, 18 * sizeof(PPCVRegister));
     src += 18 * sizeof(PPCVRegister);
-    std::memcpy(&v64, src, 64 * sizeof(PPCVRegister));
+    REX_MEMCPY(&v64, src, 64 * sizeof(PPCVRegister));
     src += 64 * sizeof(PPCVRegister);
-    std::memcpy(&cr2, src, 3 * sizeof(PPCCRRegister));
+    REX_MEMCPY(&cr2, src, 3 * sizeof(PPCCRRegister));
     src += 3 * sizeof(PPCCRRegister);
     PPCFPSCRRegister saved_fpscr;
-    std::memcpy(&saved_fpscr, src, sizeof(PPCFPSCRRegister));
+    REX_MEMCPY(&saved_fpscr, src, sizeof(PPCFPSCRRegister));
     fpscr.restoreGuestBits(saved_fpscr.csr);
   }
 };

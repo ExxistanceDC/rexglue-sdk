@@ -14,8 +14,8 @@
 
 #pragma once
 
-#include <cstddef>
-#include <cstdint>
+#include <stddef.h>
+#include <stdint.h>
 
 //=============================================================================
 // PPCFunc Type Definition

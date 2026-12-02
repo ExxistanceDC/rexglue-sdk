@@ -11,9 +11,13 @@
 
 #pragma once
 
+// No C++ library in freestanding code (rex/ppc/context.h). A hosted build still includes <cmath>
+// first: SIMDe's maths picks std:: functions in C++ and expects it.
+#if __STDC_HOSTED__
 #include <cmath>
+#endif
 
-#include <rex/types.h>
+#include <rex/base_types.h>
 
 #include <simde/x86/sse.h>
 

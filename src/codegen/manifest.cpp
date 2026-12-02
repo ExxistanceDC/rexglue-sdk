@@ -147,6 +147,23 @@ std::optional<ManifestConfig> ManifestConfig::Load(const std::filesystem::path& 
     }
   }
 
+  // [project] freestanding = true: every binary's code for Clang alone (rex/ppc/guest_runtime.h).
+  if ((*project)["freestanding"].value_or(false)) {
+    manifest.entrypoint.recompiler.freestanding = true;
+    for (auto& binary : manifest.modules) {
+      binary.recompiler.freestanding = true;
+    }
+    bool seh = manifest.entrypoint.recompiler.generateExceptionHandlers;
+    for (const auto& binary : manifest.modules) {
+      seh = seh || binary.recompiler.generateExceptionHandlers;
+    }
+    if (seh) {
+      REXLOG_ERROR("Manifest [project] freestanding cannot be combined with "
+                   "generate_exception_handlers (SEH needs the C runtime): {}", path.string());
+      return std::nullopt;
+    }
+  }
+
   return manifest;
 }
 
