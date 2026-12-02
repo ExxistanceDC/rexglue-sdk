@@ -345,6 +345,13 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
     desired_access |= FileAccess::kFileReadData | FileAccess::kFileWriteData;
   }
 
+  // The whole open under the global critical region: the entry found below is a plain pointer,
+  // and the last close of an entry set for deletion (File::~File) deletes it under the same
+  // region. Held from the lookup until the new File counts itself open on the entry, so the
+  // entry cannot go meanwhile, and a pending delete is either still pending (refused below) or
+  // done (the name is free).
+  auto global_lock = global_critical_region_.Acquire();
+
   // Lookup host device/parent path.
   // If no device or parent, fail.
   Entry* parent_entry = nullptr;

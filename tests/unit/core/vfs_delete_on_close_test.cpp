@@ -7,11 +7,14 @@
 // RemoveDirectory). With the deletion never carried out, the old image stayed beside the new one
 // and the game, which takes a folder's picture by the name "image*", showed it as corrupted.
 
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -20,6 +23,7 @@
 #include <rex/filesystem/entry.h>
 #include <rex/filesystem/file.h>
 #include <rex/filesystem/vfs.h>
+#include <rex/thread/mutex.h>
 
 using rex::X_STATUS;
 using rex::filesystem::FileAccess;
@@ -191,6 +195,113 @@ TEST_CASE("VFS delete on close: a photo saved over the same name holds one pictu
   CHECK(store.HostNames("PinkLambo") ==
         std::set<std::string>{"image@031020261114170000User", "metadata", "thumb"});
   CHECK(store.vfs().ResolvePath("photo:\\PinkLambo")->child_count() == 3);
+}
+
+TEST_CASE("VFS delete on close: an open racing the last close never takes the entry",
+          "[filesystem][vfs]") {
+  ScopedPhotoStore store;
+  rex::filesystem::File* deleter = store.Open("photo:\\loose.dat");
+  deleter->entry()->SetForDeletion(true);
+
+  // The last close starts on another thread while this one holds the global critical region,
+  // as an open on another guest thread does from its lookup until its File is counted.
+  std::atomic<bool> closed{false};
+  std::thread closer;
+  {
+    auto global_lock = rex::thread::global_critical_region::AcquireDirect();
+    closer = std::thread([&] {
+      deleter->Destroy();
+      closed.store(true);
+    });
+    // Time for the close to reach the region (it cannot pass it).
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK_FALSE(closed.load());
+    // The close has not counted itself out: the delete is still pending, and the open is refused
+    // instead of taking an entry the close deletes once the region is free.
+    rex::filesystem::File* late = nullptr;
+    FileAction action = FileAction::kOpened;
+    CHECK(store.vfs().OpenFile(nullptr, "photo:\\loose.dat", FileDisposition::kOverwriteIf,
+                               FileAccess::kGenericWrite, false, true, &late,
+                               &action) == X_STATUS_DELETE_PENDING);
+    CHECK(late == nullptr);
+  }
+  closer.join();
+  CHECK(closed.load());
+  CHECK_FALSE(std::filesystem::exists(store.root() / "loose.dat"));
+  CHECK(store.vfs().ResolvePath("photo:\\loose.dat") == nullptr);
+
+  // Written again under the name: a new file, which its own close keeps.
+  CHECK(store.Create("photo:\\loose.dat", FileDisposition::kOverwriteIf) == X_STATUS_SUCCESS);
+  CHECK(std::filesystem::exists(store.root() / "loose.dat"));
+  CHECK(store.vfs().ResolvePath("photo:\\loose.dat") != nullptr);
+}
+
+TEST_CASE("VFS delete on close: opens and deletes on two threads", "[filesystem][vfs]") {
+  // One thread writes and deletes a thumbnail over and over (as a profile save does), the other
+  // opens it whenever it can. Every open is refused, finds nothing or gets the live entry; at the
+  // end the tree and the host agree.
+  ScopedPhotoStore store;
+  constexpr std::string_view kPath = "photo:\\thumb.dat";
+  constexpr int kRounds = 300;
+  std::atomic<bool> done{false};
+  std::atomic<int> unexpected{0};
+
+  std::thread opener([&] {
+    while (!done.load()) {
+      rex::filesystem::File* file = nullptr;
+      FileAction action = FileAction::kDoesNotExist;
+      const X_STATUS status = store.vfs().OpenFile(nullptr, kPath, FileDisposition::kOpen,
+                                                   FileAccess::kGenericRead, false, true, &file,
+                                                   &action);
+      if (status == X_STATUS_SUCCESS) {
+        if (!file || file->entry()->open_files() == 0) {
+          unexpected.fetch_add(1);
+        }
+        if (file) {
+          file->Destroy();
+        }
+      } else if (status != X_STATUS_NO_SUCH_FILE && status != X_STATUS_DELETE_PENDING) {
+        unexpected.fetch_add(1);
+      }
+    }
+  });
+
+  for (int round = 0; round < kRounds; ++round) {
+    rex::filesystem::File* file = nullptr;
+    FileAction action = FileAction::kDoesNotExist;
+    X_STATUS status = store.vfs().OpenFile(nullptr, kPath, FileDisposition::kOverwriteIf,
+                                           FileAccess::kGenericWrite, false, true, &file, &action);
+    if (status == X_STATUS_DELETE_PENDING) {
+      continue;  // the last round's delete waits for the opener's handle
+    }
+    if (status != X_STATUS_SUCCESS || !file) {
+      unexpected.fetch_add(1);
+      continue;
+    }
+    file->entry()->SetForDeletion(true);
+    file->Destroy();
+  }
+  done.store(true);
+  opener.join();
+
+  CHECK(unexpected.load() == 0);
+  const bool on_host = std::filesystem::exists(store.root() / "thumb.dat");
+  const bool in_tree = store.vfs().ResolvePath(kPath) != nullptr;
+  CHECK(on_host == in_tree);
+  CHECK_FALSE(on_host);  // every round's delete is carried out by the last close
+}
+
+TEST_CASE("VFS delete on close: a file renamed into another folder is deleted where it is",
+          "[filesystem][vfs]") {
+  ScopedPhotoStore store;
+  rex::filesystem::File* file = store.Open("photo:\\loose.dat");
+  REQUIRE(file->entry()->Rename("photo:\\PinkLambo\\moved.dat") == X_STATUS_SUCCESS);
+  REQUIRE(std::filesystem::exists(store.root() / "PinkLambo" / "moved.dat"));
+  file->entry()->SetForDeletion(true);
+  file->Destroy();
+  CHECK_FALSE(std::filesystem::exists(store.root() / "PinkLambo" / "moved.dat"));
+  CHECK_FALSE(std::filesystem::exists(store.root() / "loose.dat"));
+  CHECK(store.HostNames("PinkLambo").size() == 3);  // the photo's own files kept
 }
 
 TEST_CASE("VFS delete on close: a file closed after its device is gone", "[filesystem][vfs]") {

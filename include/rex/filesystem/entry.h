@@ -79,7 +79,9 @@ enum FileAttributeFlags : uint32_t {
 
 // The files open on an entry. Each File holds it, so a File closed after its entry is gone (its
 // device unmounted under an open handle) finds `entry` null instead of reading a freed Entry.
-// `entry` is cleared, and read for a delete on close, under the global critical region.
+// `entry` is cleared, and read for a delete on close, under the global critical region; a File's
+// close lowers `open_files` under it too (File::~File), as VirtualFileSystem::OpenFile holds it
+// until its File has raised the count.
 struct EntryOpenState {
   std::atomic<uint32_t> open_files{0};
   Entry* entry = nullptr;
@@ -110,7 +112,10 @@ class Entry {
   virtual bool SetWriteTimestamp([[maybe_unused]] uint64_t timestamp) { return false; }
   // NT delete on close (FileDispositionInformation, FILE_DELETE_ON_CLOSE): the entry is deleted
   // when the last File open on it is destroyed (File::~File). A directory goes only if empty then.
-  void SetForDeletion(bool delete_on_close) { delete_on_close_ = delete_on_close; }
+  void SetForDeletion(bool delete_on_close) {
+    auto global_lock = global_critical_region_.Acquire();
+    delete_on_close_ = delete_on_close;
+  }
   // Files open on this entry now.
   uint32_t open_files() const { return open_state_->open_files.load(std::memory_order_acquire); }
 

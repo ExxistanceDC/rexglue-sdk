@@ -124,7 +124,11 @@ std::unique_ptr<Entry> HostPathEntry::CreateEntryInternal(const std::string_view
 }
 
 bool HostPathEntry::DeleteEntryInternal(Entry* entry) {
-  auto full_path = host_path_ / rex::to_path(entry->name());
+  // The entry's own host path: a rename (RenameEntryInternal) moves the host file, possibly to
+  // another folder, and keeps the entry under this parent in the tree.
+  const auto* host_entry = dynamic_cast<const HostPathEntry*>(entry);
+  auto full_path =
+      host_entry ? host_entry->host_path() : host_path_ / rex::to_path(entry->name());
   std::error_code ec;  // avoid exception on remove/remove_all failure
   if (entry->attributes() & kFileAttributeDirectory) {
     // Delete entire directory and contents.
