@@ -374,6 +374,11 @@ class Presenter {
   // Requests (re)painting with the UI if there's UI to draw.
   void RequestUIPaintFromUIThread();
 
+  // Frames presented to the host surface so far (from the UI thread and the guest output thread):
+  // what a host overlay such as RTSS counts. With UI drawers the UI thread repaints at the
+  // display's refresh rate, so this can exceed the guest's frame rate. Any thread.
+  uint64_t present_count() const { return present_count_.load(std::memory_order_relaxed); }
+
  protected:
   enum class PaintResult {
     kPresented,
@@ -932,6 +937,9 @@ class Presenter {
   // connection as the next successful reconnection should be followed by a
   // repaint request anyway.
   std::atomic<bool> ui_thread_paint_requested_{false};
+
+  // Successful presents (PaintAndPresent), see present_count().
+  std::atomic<uint64_t> present_count_{0};
 
   std::mutex guest_output_paint_config_mutex_;
   // UI thread: writable, guest output thread: read-only.
