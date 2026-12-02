@@ -10,7 +10,11 @@
  */
 
 #include <algorithm>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
 #include <forward_list>
+#include <mutex>
 
 #include <disruptorplus/multi_threaded_claim_strategy.hpp>
 #include <disruptorplus/ring_buffer.hpp>
@@ -66,10 +70,36 @@ class TimerQueue {
 
     while (!stop_token.stop_requested()) {
       {
-        // Consume new wait items and add them to sorted wait queue
-        dp::sequence_t available = claim_strategy_.wait_until_published(
-            next_sequence, next_sequence - 1,
-            wait_queue_.empty() ? clock::time_point::max() : wait_queue_.front()->due_);
+        // Consume new wait items and add them to sorted wait queue.
+        // With nothing new published, sleep until the earliest item is due or QueueTimer publishes
+        // one (it notifies after publishing). The ring's own wait_until_published spun - busy
+        // pauses, then yields with a 1 ms sleep every 20th - and restarted its spin at every return,
+        // about a sixth of a core on a Steam Deck with the game's timers; a timed wait on the
+        // monotonic clock wakes as early (FM4ever).
+        // FM4_DEBUG_TIMER_SPIN=1 (test aid): the spinning wait, as before.
+        static const bool spin = std::getenv("FM4_DEBUG_TIMER_SPIN") != nullptr;
+        uint64_t generation;
+        {
+          std::lock_guard<std::mutex> lock(wake_mutex_);
+          generation = wake_generation_;
+        }
+        dp::sequence_t available =
+            spin ? claim_strategy_.wait_until_published(
+                       next_sequence, next_sequence - 1,
+                       wait_queue_.empty() ? clock::time_point::max() : wait_queue_.front()->due_)
+                 : claim_strategy_.last_published_after(next_sequence - 1);
+        if (!spin && available == next_sequence - 1 &&
+            (wait_queue_.empty() || wait_queue_.front()->due_ > clock::now())) {
+          std::unique_lock<std::mutex> lock(wake_mutex_);
+          const auto woken = [&] { return wake_generation_ != generation; };
+          if (wait_queue_.empty()) {
+            wake_cv_.wait(lock, woken);
+          } else {
+            wake_cv_.wait_until(lock, wait_queue_.front()->due_, woken);
+          }
+          lock.unlock();
+          available = claim_strategy_.last_published_after(next_sequence - 1);
+        }
 
         // Check for timeout
         if (available != next_sequence - 1) {
@@ -132,6 +162,12 @@ class TimerQueue {
     auto sequence = claim_strategy_.claim_one();
     buffer_[sequence] = std::move(wait_item);
     claim_strategy_.publish(sequence);
+    {
+      // Wakes the dispatch thread if it sleeps (TimerThreadMain).
+      std::lock_guard<std::mutex> lock(wake_mutex_);
+      ++wake_generation_;
+    }
+    wake_cv_.notify_one();
 
     return wait_item_weak;
   }
@@ -149,6 +185,10 @@ class TimerQueue {
   // This is a _sorted_ (ascending due_) list of active timers managed by a
   // dedicated thread
   std::forward_list<std::shared_ptr<WaitItem>> wait_queue_;
+  // QueueTimer's wake-up of a sleeping dispatch thread: the generation changes with every publish.
+  std::mutex wake_mutex_;
+  std::condition_variable wake_cv_;
+  uint64_t wake_generation_ = 0;
   std::jthread dispatch_thread_;
 };
 
