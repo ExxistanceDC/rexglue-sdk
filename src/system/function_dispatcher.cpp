@@ -303,6 +303,14 @@ uint32_t FunctionDispatcher::AllocateThunk(::PPCFunc* func, uint32_t caller_addr
     }
   }
 
+  // One thunk per function and pool, as an export has one address on the console. Callers ask
+  // again for the same export: Forza Motorsport 4's movie decoder resolves an XMediaFacade
+  // export (ordinal 6) for every frame it decodes, and a new thunk each time used up the 64 KB
+  // pool (16384 thunks) after about nine minutes of menu video; the next lookup returned 0 and
+  // the game called it.
+  if (auto it = mod->thunks.find(func); it != mod->thunks.end()) {
+    return it->second;
+  }
   if (mod->next_thunk_address >= mod->thunk_limit) {
     REXLOG_ERROR("Thunk address space exhausted for module at {:08X}", mod->code_base);
     return 0;
@@ -313,6 +321,7 @@ uint32_t FunctionDispatcher::AllocateThunk(::PPCFunc* func, uint32_t caller_addr
     mod->next_thunk_address -= 4;
     return 0;
   }
+  mod->thunks.emplace(func, addr);
   return addr;
 }
 

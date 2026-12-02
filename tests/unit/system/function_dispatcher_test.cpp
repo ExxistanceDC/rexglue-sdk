@@ -56,6 +56,40 @@ TEST_CASE("FunctionDispatcher: caller_address routes thunk to caller's module po
   CHECK(dispatcher.GetFunction(thunk_b) == &DummyFn);
 }
 
+namespace {
+void OtherFn(PPCContext&, uint8_t*) {}
+}  // namespace
+
+TEST_CASE("FunctionDispatcher: AllocateThunk reuses the thunk of a function in the same pool",
+          "[runtime][dispatcher]") {
+  // A game may resolve the same export over and over (once per decoded movie frame): a new thunk
+  // per lookup would exhaust the pool.
+  auto& memory = GetTestMemory();
+  rex::runtime::ExportResolver resolver;
+  rex::runtime::FunctionDispatcher dispatcher(&memory, &resolver);
+
+  constexpr uint32_t kModA = 0x8A000000u;
+  constexpr uint32_t kModB = 0x8B000000u;
+  constexpr uint32_t kCodeSize = 0x10000u;
+  constexpr uint32_t kImageSize = 0x100000u;
+  REQUIRE(dispatcher.InitializeFunctionTable(kModA, kCodeSize, kModA, kImageSize));
+  REQUIRE(dispatcher.InitializeFunctionTable(kModB, kCodeSize, kModB, kImageSize));
+
+  const uint32_t first = dispatcher.AllocateThunk(&DummyFn, kModA + 0x100);
+  REQUIRE(first != 0);
+  for (uint32_t i = 0; i < 2 * rex::runtime::FunctionDispatcher::kThunkReserveSize / 4; ++i) {
+    REQUIRE(dispatcher.AllocateThunk(&DummyFn, kModA + 0x200) == first);
+  }
+  const uint32_t other = dispatcher.AllocateThunk(&OtherFn, kModA + 0x100);
+  CHECK(other != 0);
+  CHECK(other != first);
+  CHECK(dispatcher.GetFunction(other) == &OtherFn);
+  // Another module's pool gets its own thunk.
+  const uint32_t in_b = dispatcher.AllocateThunk(&DummyFn, kModB + 0x100);
+  CHECK(in_b >= kModB + kCodeSize);
+  CHECK(in_b != first);
+}
+
 TEST_CASE("FunctionDispatcher: AllocateThunk(0) uses the entrypoint pool only when explicit",
           "[runtime][dispatcher]") {
   // caller_address=0 is reserved for host-initiated allocations that have no
