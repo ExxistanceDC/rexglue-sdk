@@ -9,6 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <algorithm>
 #include <string>
 
 #include <io.h>
@@ -122,6 +123,20 @@ class Win32FileHandle : public FileHandle {
   bool Read(size_t file_offset, void* buffer, size_t buffer_length,
             size_t* out_bytes_read) override {
     *out_bytes_read = 0;
+    // ReadFile validates the whole destination buffer before it looks at the file, so a read
+    // whose buffer runs into inaccessible memory fails with ERROR_NOACCESS even when the file ends
+    // before that memory would be written, including a read that starts at end-of-file. The
+    // console kernel only touches the bytes it delivers, and guest heaps commit on demand (FMOD
+    // in Forza Motorsport 4 streams 128 KB reads into buffers that end at the edge of committed
+    // memory), so never ask for more than the file holds.
+    LARGE_INTEGER file_size;
+    if (GetFileSizeEx(handle_, &file_size)) {
+      const uint64_t size = uint64_t(file_size.QuadPart);
+      if (file_offset >= size && buffer_length) {
+        return false;  // end of file, as ReadFile reports it
+      }
+      buffer_length = size_t((std::min)(uint64_t(buffer_length), size - file_offset));
+    }
     OVERLAPPED overlapped;
     overlapped.Pointer = (PVOID)file_offset;
     overlapped.hEvent = NULL;
