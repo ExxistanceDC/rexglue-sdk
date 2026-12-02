@@ -198,8 +198,9 @@ class DxbcShaderTranslator : public ShaderTranslator {
     kBoolLoopConstants,
     kFetchConstants,
     kDescriptorIndices,
-    // Only with set_clip_correction: float4 [5] - rows 0-3 a matrix, [4].x the enable word (as
-    // bits: 1 = apply it, 2 = keep the NDC depth).
+    // Only with set_clip_correction: float4 [6] - rows 0-3 a matrix, [4].x the enable word (as
+    // bits: 1 = apply it, 2 = keep the NDC depth), [4].yzw the vertex eye shift, [5].xyz the pixel
+    // eye shift (set_eye_lanes).
     kClipCorrection,
   };
 
@@ -211,6 +212,20 @@ class DxbcShaderTranslator : public ShaderTranslator {
   // every draw (e.g. as root constants), the enable word 0 for the original frame. Off by default
   // (shaders then declare no such constant buffer).
   void set_clip_correction(bool enable) { clip_correction_ = enable; }
+
+  // Eye shift (with set_clip_correction): where a game passes its camera position to shaders in
+  // float constants, three lanes (register, component), a redrawn frame's view-dependent shading -
+  // view vectors, fog - can follow the moved camera: absolutely addressed reads of those lanes get
+  // kClipCorrection [4].yzw added in vertex and domain shaders, [5].xyz in pixel shaders. The host
+  // sets zeros for the original frame. A register of UINT32_MAX: no lane.
+  struct EyeLanes {
+    uint32_t constant[3] = {UINT32_MAX, UINT32_MAX, UINT32_MAX};
+    uint32_t component[3] = {};
+  };
+  void set_eye_lanes(const EyeLanes& vertex, const EyeLanes& pixel) {
+    eye_lanes_vertex_ = vertex;
+    eye_lanes_pixel_ = pixel;
+  }
 
   // Some are referenced in xenos_draw.hlsli - check it too when updating!
   enum : uint32_t {
@@ -972,10 +987,8 @@ class DxbcShaderTranslator : public ShaderTranslator {
     kUint4,
     // Render target clamping ranges.
     kFloat4Array4,
-    // User clip planes.
+    // User clip planes, clip correction.
     kFloat4Array6,
-    // Clip correction.
-    kFloat4Array5,
     // Float constants - size written dynamically.
     kFloat4ConstantArray,
     // Bool constants, texture signedness, front/back stencil, render target
@@ -1016,6 +1029,7 @@ class DxbcShaderTranslator : public ShaderTranslator {
   uint32_t cbuffer_index_descriptor_indices_;
   uint32_t cbuffer_index_clip_correction_;
   bool clip_correction_ = false;
+  EyeLanes eye_lanes_vertex_, eye_lanes_pixel_;
 
   struct SystemConstantRdef {
     const char* name;
