@@ -13,6 +13,7 @@
 #include "helpers.h"
 
 #include <cmath>
+#include <utility>
 
 #include <simde/x86/sse.h>
 
@@ -1397,11 +1398,14 @@ bool build_vupkd3d128(BuilderContext& ctx) {
       ctx.println("\t{} = {};", ctx.v(ctx.insn.operands[0]), ctx.v_temp());
       break;
 
+    // The SHORT and NORM formats give 0x40400000 (3.0f) plus the field sign extended, and a field
+    // at its minimum (-32768, -512, -524288) gives the quiet NaN 0x7FC00000, as the hardware does
+    // (upstream 57b701b5, tests/ppc/asm/instr_vupkd3d128.s).
     case 1:  // NORMSHORT2 - unpack 2 shorts to floats (3.0+X form)
       for (size_t i = 0; i < 2; i++) {
-        ctx.println("\t{}.f32 = 3.0f;", ctx.temp());
-        ctx.println("\t{}.s32 += {}.s16[{}];", ctx.temp(), ctx.v(ctx.insn.operands[1]), 1 - i);
-        ctx.println("\t{}.f32[{}] = {}.f32;", ctx.v_temp(), 3 - i, ctx.temp());
+        auto vSrc = ctx.v(ctx.insn.operands[1]);
+        ctx.println("\t{}.s32[{}] = {}.s16[{}] == -32768 ? 0x7FC00000 : 0x40400000 + {}.s16[{}];",
+                    ctx.v_temp(), 3 - i, vSrc, 1 - i, vSrc, 1 - i);
       }
       ctx.println("\t{}.f32[1] = 0.0f;", ctx.v_temp());
       ctx.println("\t{}.f32[0] = 1.0f;", ctx.v_temp());
@@ -1416,22 +1420,17 @@ bool build_vupkd3d128(BuilderContext& ctx) {
       //         z --> Guest element 2 (host u32[1]), w --> Guest element 3 (host u32[0])
       auto vSrc = ctx.v(ctx.insn.operands[1]);
       auto vDst = ctx.v(ctx.insn.operands[0]);
-      // x (bits 0-9) - sign extend from 10 bits --> Guest element 0 (host u32[3])
-      ctx.println("\t{}.s32 = ({}.s32[0] << 22) >> 22;", ctx.temp(), vSrc);
-      ctx.println("\t{}.s32[0] = {}.s32 == -512 ? 0x7FC00000 : ({}.s32 + 0x40400000);",
-                  ctx.v_temp(), ctx.temp(), ctx.temp());
-      ctx.println("\t{}.u32[3] = {}.u32[0];", vDst, ctx.v_temp());
-      // y (bits 10-19) - sign extend from 10 bits --> Guest element 1 (host u32[2])
-      ctx.println("\t{}.s32 = ({}.s32[0] << 12) >> 22;", ctx.temp(), vSrc);
-      ctx.println("\t{}.s32[0] = {}.s32 + 0x40400000;", ctx.v_temp(), ctx.temp());
-      ctx.println("\t{}.u32[2] = {}.u32[0];", vDst, ctx.v_temp());
-      // z (bits 20-29) - sign extend from 10 bits --> Guest element 2 (host u32[1])
-      ctx.println("\t{}.s32 = ({}.s32[0] << 2) >> 22;", ctx.temp(), vSrc);
-      ctx.println("\t{}.s32[0] = {}.s32 + 0x40400000;", ctx.v_temp(), ctx.temp());
-      ctx.println("\t{}.u32[1] = {}.u32[0];", vDst, ctx.v_temp());
+      // x (bits 0-9), y (bits 10-19), z (bits 20-29), each sign extended from 10 bits, to host
+      // u32[3], u32[2], u32[1]; -512 gives the NaN for every field, not only x.
+      constexpr std::pair<int, size_t> kFields[] = {{22, 3}, {12, 2}, {2, 1}};
+      for (const auto& [shift, dstIdx] : kFields) {
+        ctx.println("\t{}.s32 = ({}.s32[0] << {}) >> 22;", ctx.temp(), vSrc, shift);
+        ctx.println("\t{}.s32[{}] = {}.s32 == -512 ? 0x7FC00000 : {}.s32 + 0x40400000;",
+                    ctx.v_temp(), dstIdx, ctx.temp(), ctx.temp());
+      }
       // w (bits 30-31) - 2 bits, convert to 1.0+w form --> Guest element 3 (host u32[0])
       ctx.println("\t{}.u32[0] = ({}.u32[0] >> 30) | 0x3F800000;", ctx.v_temp(), vSrc);
-      ctx.println("\t{}.u32[0] = {}.u32[0];", vDst, ctx.v_temp());
+      ctx.println("\t{} = {};", vDst, ctx.v_temp());
       break;
     }
 
@@ -1464,13 +1463,13 @@ bool build_vupkd3d128(BuilderContext& ctx) {
     {
       // Unpack 4 shorts from Guest elements 2-3 (host u16[0-3]) to 4 floats
       // Guest element order is reversed in host arrays
+      auto vSrc = ctx.v(ctx.insn.operands[1]);
       for (size_t i = 0; i < 4; i++) {
-        size_t srcIdx = 3 - i;  // Read from u16 indices 3, 2, 1, 0 (guest shorts 0, 1, 2, 3)
-        size_t dstIdx = 3 - i;  // Write to f32 indices 3, 2, 1, 0 (Guest elements 0, 1, 2, 3)
-        ctx.println("\t{}.f32 = 3.0f;", ctx.temp());
-        ctx.println("\t{}.s32 += {}.s16[{}];", ctx.temp(), ctx.v(ctx.insn.operands[1]), srcIdx);
-        ctx.println("\t{}.f32[{}] = {}.f32;", ctx.v(ctx.insn.operands[0]), dstIdx, ctx.temp());
+        size_t idx = 3 - i;  // u16 index 3, 2, 1, 0 (guest shorts 0-3) to u32 index 3, 2, 1, 0
+        ctx.println("\t{}.s32[{}] = {}.s16[{}] == -32768 ? 0x7FC00000 : 0x40400000 + {}.s16[{}];",
+                    ctx.v_temp(), idx, vSrc, idx, vSrc, idx);
       }
+      ctx.println("\t{} = {};", ctx.v(ctx.insn.operands[0]), ctx.v_temp());
       break;
     }
 
@@ -1501,20 +1500,19 @@ bool build_vupkd3d128(BuilderContext& ctx) {
     {
       auto vSrc = ctx.v(ctx.insn.operands[1]);
       auto vDst = ctx.v(ctx.insn.operands[0]);
-      // Format: w(4 bits):z(20 bits):y(20 bits):x(20 bits) in 64 bits
-      // x, y, z --> floats, w --> float
-      ctx.println("\t{}.u64[0] = {}.u64[1];", ctx.v_temp(), vSrc);
-      // x (bits 0-19) - sign extend from 20 bits
-      ctx.println("\t{}.s32 = (int32_t({}.u64[0] << 44) >> 44);", ctx.temp(), ctx.v_temp());
-      ctx.println("\t{}.f32[0] = float({}.s32);", vDst, ctx.temp());
-      // y (bits 20-39) - sign extend from 20 bits
-      ctx.println("\t{}.s32 = (int32_t({}.u64[0] << 24) >> 44);", ctx.temp(), ctx.v_temp());
-      ctx.println("\t{}.f32[1] = float({}.s32);", vDst, ctx.temp());
-      // z (bits 40-59) - sign extend from 20 bits
-      ctx.println("\t{}.s32 = (int32_t({}.u64[0] << 4) >> 44);", ctx.temp(), ctx.v_temp());
-      ctx.println("\t{}.f32[2] = float({}.s32);", vDst, ctx.temp());
-      // w (bits 60-63) - 4 bits
-      ctx.println("\t{}.f32[3] = float({}.u64[0] >> 60);", vDst, ctx.v_temp());
+      // Format: w(4 bits):z(20 bits):y(20 bits):x(20 bits) in guest elements 2-3 (host u64[0]).
+      // x, y, z in the 3.0+X form like NORMPACKED32 (sign extended from 20 bits, -524288 the
+      // NaN) to host u32[3], u32[2], u32[1]; w as 0x3F800000 OR the 4 bits to host u32[0]
+      // (upstream 57b701b5; before, the integers were converted to floats from host u64[1]).
+      constexpr std::pair<int, size_t> kFields[] = {{44, 3}, {24, 2}, {4, 1}};
+      for (const auto& [shift, dstIdx] : kFields) {
+        ctx.println("\t{}.s32 = int32_t(int64_t({}.u64[0] << {}) >> 44);", ctx.temp(), vSrc,
+                    shift);
+        ctx.println("\t{}.s32[{}] = {}.s32 == -524288 ? 0x7FC00000 : {}.s32 + 0x40400000;",
+                    ctx.v_temp(), dstIdx, ctx.temp(), ctx.temp());
+      }
+      ctx.println("\t{}.u32[0] = uint32_t({}.u64[0] >> 60) | 0x3F800000;", ctx.v_temp(), vSrc);
+      ctx.println("\t{} = {};", vDst, ctx.v_temp());
       break;
     }
 
