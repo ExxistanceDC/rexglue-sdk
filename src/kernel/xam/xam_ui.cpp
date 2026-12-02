@@ -20,6 +20,7 @@
 REXCVAR_DEFINE_BOOL(headless, false, "Kernel",
                     "Don't display any UI, using defaults for prompts as needed");
 #include <rex/kernel/xam/private.h>
+#include <rex/kernel/xam/xam_ui.h>
 #include <rex/hook.h>
 #include <rex/input/input_system.h>
 #include <rex/types.h>
@@ -82,7 +83,19 @@ class ScopedGuestInputBlock {
   rex::input::InputSystem* input_system_ = nullptr;
 };
 
+// The app's replacements for the dialogs' drawing (SetKeyboardUIFactory and the like).
+KeyboardUIFactory keyboard_ui_factory_;
+MessageBoxUIFactory message_box_ui_factory_;
+
 }  // namespace
+
+void SetKeyboardUIFactory(KeyboardUIFactory factory) {
+  keyboard_ui_factory_ = std::move(factory);
+}
+
+void SetMessageBoxUIFactory(MessageBoxUIFactory factory) {
+  message_box_ui_factory_ = std::move(factory);
+}
 
 class XamDialog : public rex::ui::ImGuiDialog {
  public:
@@ -257,7 +270,18 @@ class MessageBoxDialog : public XamDialog {
 
   uint32_t chosen_button() const { return chosen_button_; }
 
+  // The app draws this message box instead (SetMessageBoxUIFactory).
+  void set_custom_ui(std::unique_ptr<MessageBoxUI> custom_ui) { custom_ui_ = std::move(custom_ui); }
+
   void OnDraw(ImGuiIO& io) override {
+    if (custom_ui_) {
+      uint32_t button = default_button_;
+      if (custom_ui_->Draw(io, button)) {
+        chosen_button_ = button;
+        Close();
+      }
+      return;
+    }
     bool first_draw = false;
     if (!has_opened_) {
       ImGui::OpenPopup(title_.c_str());
@@ -294,6 +318,7 @@ class MessageBoxDialog : public XamDialog {
   std::vector<std::string> buttons_;
   uint32_t default_button_ = 0;
   uint32_t chosen_button_ = 0;
+  std::unique_ptr<MessageBoxUI> custom_ui_;
 };
 
 // https://www.se7ensins.com/forums/threads/working-xshowmessageboxui.844116/
@@ -356,9 +381,12 @@ u32 XamShowMessageBoxUI_entry(u32 user_index, mapped_wstring title_ptr, mapped_w
     const Runtime* emulator = REX_KERNEL_STATE()->emulator();
     ui::ImGuiDrawer* imgui_drawer = emulator->imgui_drawer();
     if (imgui_drawer) {
-      result = xeXamDispatchDialog<MessageBoxDialog>(
-          new MessageBoxDialog(imgui_drawer, title, text_str, buttons, active_button), close,
-          overlapped.guest_address());
+      auto* dialog = new MessageBoxDialog(imgui_drawer, title, text_str, buttons, active_button);
+      if (message_box_ui_factory_) {
+        dialog->set_custom_ui(message_box_ui_factory_(
+            MessageBoxUIRequest{title, text_str, buttons, active_button, flags}));
+      }
+      result = xeXamDispatchDialog<MessageBoxDialog>(dialog, close, overlapped.guest_address());
     } else {
       // Fallback to headless if no drawer available
       auto run = [result_ptr, active_button]() -> X_RESULT {
@@ -397,7 +425,20 @@ class KeyboardInputDialog : public XamDialog {
   const std::string& text() const { return text_; }
   bool cancelled() const { return cancelled_; }
 
+  // The app draws this text entry instead (SetKeyboardUIFactory).
+  void set_custom_ui(std::unique_ptr<KeyboardUI> custom_ui) { custom_ui_ = std::move(custom_ui); }
+
   void OnDraw(ImGuiIO& io) override {
+    if (custom_ui_) {
+      std::string text;
+      bool cancelled = false;
+      if (custom_ui_->Draw(io, text, cancelled)) {
+        text_ = cancelled ? std::string() : std::move(text);
+        cancelled_ = cancelled;
+        Close();
+      }
+      return;
+    }
     bool first_draw = false;
     if (!has_opened_) {
       ImGui::OpenPopup(title_.c_str());
@@ -447,6 +488,7 @@ class KeyboardInputDialog : public XamDialog {
   std::vector<char> text_buffer_;
   std::string text_ = "";
   bool cancelled_ = true;
+  std::unique_ptr<KeyboardUI> custom_ui_;
 };
 
 // https://www.se7ensins.com/forums/threads/release-how-to-use-xshowkeyboardui-release.906568/
@@ -478,14 +520,17 @@ u32 XamShowKeyboardUI_entry(u32 user_index, u32 flags, mapped_wstring default_te
     };
     result = xeXamDispatchHeadless(run, overlapped.guest_address());
   } else {
-    auto close = [buffer, buffer_length](KeyboardInputDialog* dialog, uint32_t& extended_error,
-                                         uint32_t& length) -> X_RESULT {
+    auto close = [buffer, buffer_length, buffer_size](KeyboardInputDialog* dialog,
+                                                      uint32_t& extended_error,
+                                                      uint32_t& length) -> X_RESULT {
       if (dialog->cancelled()) {
         extended_error = X_ERROR_CANCELLED;
         length = 0;
         return X_ERROR_SUCCESS;
       } else {
-        // Zero the output buffer.
+        // Zero the output buffer (the SDK's own dialog pads its text with zeros to the buffer's
+        // length; an app's UI returns the bare text).
+        std::memset(buffer, 0, buffer_size);
         auto text = rex::string::to_utf16(dialog->text());
         rex::string::copy_and_swap_truncating(buffer, text, buffer_length);
         extended_error = X_ERROR_SUCCESS;
@@ -512,10 +557,14 @@ u32 XamShowKeyboardUI_entry(u32 user_index, u32 flags, mapped_wstring default_te
 
     if (imgui_drawer) {
       uint32_t buffer_length_safe = buffer_length + 1;  // +1 for null terminator, just in case
-      result = xeXamDispatchDialogEx<KeyboardInputDialog>(
-          new KeyboardInputDialog(imgui_drawer, title_str, desc_str, def_text_str,
-                                  buffer_length_safe),
-          close, overlapped.guest_address());
+      auto* dialog = new KeyboardInputDialog(imgui_drawer, title_str, desc_str, def_text_str,
+                                             buffer_length_safe);
+      if (keyboard_ui_factory_) {
+        // The buffer's last character is the terminator (copy_and_swap_truncating).
+        dialog->set_custom_ui(keyboard_ui_factory_(KeyboardUIRequest{
+            title_str, desc_str, def_text_str, buffer_length ? buffer_length - 1 : 0, flags}));
+      }
+      result = xeXamDispatchDialogEx<KeyboardInputDialog>(dialog, close, overlapped.guest_address());
     } else {
       // Fallback to headless
       auto run = [default_text, buffer, buffer_length, buffer_size]() -> X_RESULT {
