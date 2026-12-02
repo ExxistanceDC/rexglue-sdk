@@ -99,6 +99,14 @@ X_HRESULT XamApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
                     (uint32_t)data->unk_04);
       return X_E_SUCCESS;
     }
+    case 0x0002B003:
+    case 0x0002B004: {
+      // Sent once by the Kinect (NUI) library at initialization (0x2B003, with the XDK build and
+      // the NUI flags) and shutdown (0x2B004); the results are ignored. Nothing to do without a
+      // camera.
+      REXKRNL_DEBUG("XamApp({:08X})({:08X}, {})", message, buffer_ptr, buffer_length);
+      return X_E_SUCCESS;
+    }
   }
   REXKRNL_ERROR(
       "Unimplemented XAM message app={:08X}, msg={:08X}, arg1={:08X}, "

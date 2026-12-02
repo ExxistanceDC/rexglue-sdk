@@ -12,6 +12,8 @@
 // Disable warnings about unused parameters for kernel functions
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
+#include <atomic>
+
 #include <rex/kernel/xboxkrnl/private.h>
 #include <rex/logging.h>
 #include <rex/hook.h>
@@ -26,9 +28,20 @@ void KeEnableFpuExceptions_entry(u32 enabled) {
   // TODO(benvanik): can we do anything about exceptions?
 }
 
+// Kinect camera device requests. No camera is ever connected (as XamNuiGetDeviceStatus reports);
+// the NUI library polls this every 30 ms while it waits for one.
+u32 PsCamDeviceRequest_entry(u32 request_ptr) {
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true)) {
+    REXKRNL_DEBUG("PsCamDeviceRequest({:08X}): no camera connected", uint32_t(request_ptr));
+  }
+  return X_STATUS_DEVICE_NOT_CONNECTED;
+}
+
 }  // namespace rex::kernel::xboxkrnl
 
 REX_EXPORT(__imp__KeEnableFpuExceptions, rex::kernel::xboxkrnl::KeEnableFpuExceptions_entry)
+REX_EXPORT(__imp__PsCamDeviceRequest, rex::kernel::xboxkrnl::PsCamDeviceRequest_entry)
 
 REX_EXPORT_STUB(__imp__ExSetBetaFeaturesEnabled);
 REX_EXPORT_STUB(__imp__ExIsBetaFeatureEnabled);
@@ -118,7 +131,6 @@ REX_EXPORT_STUB(__imp__NomnilGetExtension);
 REX_EXPORT_STUB(__imp__NomnilSetLed);
 REX_EXPORT_STUB(__imp__NomnilStartCloseDevice);
 REX_EXPORT_STUB(__imp__NullCableRequest);
-REX_EXPORT_STUB(__imp__PsCamDeviceRequest);
 REX_EXPORT_STUB(__imp__RmcDeviceRequest);
 REX_EXPORT_STUB(__imp__TidDeviceRequest);
 REX_EXPORT_STUB(__imp__TitleDeviceAuthRequest);

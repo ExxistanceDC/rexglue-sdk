@@ -9,6 +9,8 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <atomic>
+
 #include <rex/logging.h>
 #include <rex/hook.h>
 #include <rex/runtime.h>
@@ -34,6 +36,18 @@ static_assert(sizeof(X_NUI_DEVICE_STATUS) == 24, "Size matters");
 void XamNuiGetDeviceStatus_entry(ppc_ptr_t<X_NUI_DEVICE_STATUS> status_ptr) {
   status_ptr.Zero();
   status_ptr->status = 0;  // Not connected.
+}
+
+// XStudio is the XDK's Kinect recording / playback tool, present only on development kits; the NUI
+// library probes for it at startup and on every device poll. Retail consoles report failure, so
+// the library takes the retail path (PsCamDeviceRequest).
+u32 XamXStudioRequest_entry(u32 request, u32 buffer_ptr) {
+  static std::atomic<bool> logged{false};
+  if (!logged.exchange(true)) {
+    REXKRNL_DEBUG("XamXStudioRequest({:08X}, {:08X}): XStudio not present", uint32_t(request),
+                  uint32_t(buffer_ptr));
+  }
+  return X_E_FAIL;
 }
 
 u32 XamShowNuiTroubleshooterUI_entry(u32 unk1, u32 unk2, u32 unk3) {
@@ -70,6 +84,7 @@ u32 XamShowNuiTroubleshooterUI_entry(u32 unk1, u32 unk2, u32 unk3) {
 
 REX_EXPORT(__imp__XamNuiGetDeviceStatus, rex::kernel::xam::XamNuiGetDeviceStatus_entry)
 REX_EXPORT(__imp__XamShowNuiTroubleshooterUI, rex::kernel::xam::XamShowNuiTroubleshooterUI_entry)
+REX_EXPORT(__imp__XamXStudioRequest, rex::kernel::xam::XamXStudioRequest_entry)
 
 REX_EXPORT_STUB(__imp__XamEnableNatalPlayback);
 REX_EXPORT_STUB(__imp__XamEnableNuiAutomation);
