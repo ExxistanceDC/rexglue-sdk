@@ -23,6 +23,7 @@
 #include <rex/string.h>
 #include <rex/test_switches.h>
 #include <rex/ui/vulkan/device.h>
+#include <rex/ui/vulkan/host_extensions.h>
 
 REXCVAR_DEFINE_BOOL(vulkan_require_fragment_stores_and_atomics, true, "UI/Vulkan",
                     "Deprecated and ignored for parity; fragmentStoresAndAtomics is always "
@@ -274,6 +275,18 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
 #undef XE_UI_VULKAN_STRUCT_PROMOTED_EXTENSION
 #undef XE_UI_VULKAN_LOCAL_PROMOTED_EXTENSION
 
+  // The host renderer's own (host_extensions.h), for a device it shares, where the device offers
+  // them. One the backend requests anyway keeps the backend's flag.
+  std::vector<std::string> host_extension_names;
+  if (with_gpu_emulation && REXCVAR_GET(vulkan_enable_all_features) && GetHostExtensions().device) {
+    host_extension_names =
+        GetHostExtensions().device(vulkan_instance->instance(), physical_device);
+  }
+  std::unique_ptr<bool[]> host_extension_enabled(new bool[host_extension_names.size() + 1]());
+  for (size_t i = 0; i < host_extension_names.size(); ++i) {
+    requested_extensions.emplace(host_extension_names[i], &host_extension_enabled[i]);
+  }
+
   std::vector<const char*> enabled_extensions;
   {
     uint32_t supported_extension_count = 0;
@@ -306,6 +319,11 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         }
       }
     }
+  }
+
+  for (const std::string& name : host_extension_names) {
+    const auto it = requested_extensions.find(name);
+    if (it != requested_extensions.cend() && *it->second) device->host_extensions_.push_back(name);
   }
 
   if (with_swapchain && !device->extensions_.ext_KHR_swapchain) {

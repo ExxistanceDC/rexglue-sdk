@@ -12,6 +12,7 @@
 
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include <rex/ui/vulkan/instance.h>
@@ -215,6 +216,8 @@ class VulkanDevice {
   };
 
   const Extensions& extensions() const { return extensions_; }
+  // The host's extensions (host_extensions.h) enabled on this device: those the device offers.
+  const std::vector<std::string>& host_extensions() const { return host_extensions_; }
 
   VkDevice device() const { return device_; }
 
@@ -311,6 +314,7 @@ class VulkanDevice {
 
   Properties properties_;
   Extensions extensions_;
+  std::vector<std::string> host_extensions_;
 
   VkDevice device_ = nullptr;
 

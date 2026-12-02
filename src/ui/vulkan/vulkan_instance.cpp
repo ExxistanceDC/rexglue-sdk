@@ -18,6 +18,7 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/platform.h>
+#include <rex/ui/vulkan/host_extensions.h>
 #include <rex/ui/vulkan/instance.h>
 #include <rex/ui/vulkan/presenter.h>
 
@@ -30,6 +31,14 @@ REXCVAR_DEFINE_BOOL(vulkan_log_debug_messages, true, "UI/Vulkan", "Log Vulkan de
 namespace rex {
 namespace ui {
 namespace vulkan {
+
+namespace {
+HostExtensions host_extensions;
+}  // namespace
+
+void SetHostExtensions(const HostExtensions& extensions) { host_extensions = extensions; }
+
+const HostExtensions& GetHostExtensions() { return host_extensions; }
 
 std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
                                                        const bool try_enable_validation) {
@@ -169,6 +178,14 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
     requested_extensions.emplace("VK_EXT_metal_surface",
                                  &vulkan_instance->extensions_.ext_EXT_metal_surface);
 #endif
+  }
+
+  // The host's own (host_extensions.h), where the implementation offers them.
+  const std::vector<std::string> host_extension_names =
+      GetHostExtensions().instance ? GetHostExtensions().instance() : std::vector<std::string>();
+  std::unique_ptr<bool[]> host_extension_enabled(new bool[host_extension_names.size() + 1]());
+  for (size_t i = 0; i < host_extension_names.size(); ++i) {
+    requested_extensions.emplace(host_extension_names[i], &host_extension_enabled[i]);
   }
 
   std::vector<const char*> enabled_extensions;
