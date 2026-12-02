@@ -12,6 +12,7 @@
 // Disable warnings about unused parameters for kernel functions
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
+#include <atomic>
 #include <cstring>
 
 #include <rex/assert.h>
@@ -172,7 +173,13 @@ u32 NtAllocateVirtualMemory_entry(mapped_u32 base_addr_ptr, mapped_u32 region_si
     heap->Alloc(adjusted_size, page_size, allocation_type, protect, top_down, &address);
   }
   if (!address) {
-    // Failed - assume no memory available.
+    // Failed - assume no memory available. The game may carry on without (e.g. skip loading a
+    // track section), so this is worth seeing.
+    static std::atomic<uint32_t> logged{0};
+    if (logged.fetch_add(1) < 32) {
+      REXKRNL_WARN("NtAllocateVirtualMemory: {:#x} bytes ({} KB pages, base {:08X}) failed",
+                   adjusted_size, page_size >> 10, adjusted_base);
+    }
     return X_STATUS_NO_MEMORY;
   }
 
@@ -399,7 +406,14 @@ u32 MmAllocatePhysicalMemoryEx_entry(u32 flags, u32 region_size, u32 protect_bit
   uint32_t base_address;
   if (!heap->AllocRange(heap_min_addr, heap_max_addr, adjusted_size, adjusted_alignment,
                         allocation_type, protect, top_down, &base_address)) {
-    // Failed - assume no memory available.
+    // Failed - assume no memory available (worth seeing: see NtAllocateVirtualMemory).
+    static std::atomic<uint32_t> logged{0};
+    if (logged.fetch_add(1) < 32) {
+      REXKRNL_WARN("MmAllocatePhysicalMemoryEx: {:#x} bytes ({} KB pages, physical {:08X}-{:08X})"
+                   " failed",
+                   adjusted_size, page_size >> 10, (uint32_t)min_addr_range,
+                   (uint32_t)max_addr_range);
+    }
     return 0;
   }
   REXKRNL_IMPORT_RESULT("MmAllocatePhysicalMemoryEx", "addr={:#x}", base_address);

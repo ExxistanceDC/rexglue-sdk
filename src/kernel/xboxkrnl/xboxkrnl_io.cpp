@@ -12,6 +12,8 @@
 // Disable warnings about unused parameters for kernel functions
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
+#include <atomic>
+
 #include <rex/filesystem/device.h>
 #include <rex/kernel/xboxkrnl/private.h>
 #include <rex/logging.h>
@@ -31,6 +33,25 @@
 
 namespace rex::kernel::xboxkrnl {
 using namespace rex::system;
+
+namespace {
+// A read that fails queues no APC and is otherwise silent - a streaming request that never
+// completes. Logs the first failed and short reads, except at the end of the file (reads
+// rounded up past it, sequential reads to it).
+void LogReadAnomaly(const char* function, const XFile* file, uint64_t offset, uint32_t length,
+                    uint32_t bytes_read, X_STATUS result) {
+  static std::atomic<uint32_t> failed{0}, short_reads{0};
+  const bool failure = XFAILED(result);
+  if (!failure && bytes_read == length) return;
+  if (result == X_STATUS_END_OF_FILE) return;
+  // (The position after the read: reads at the current position pass no offset.)
+  if (!failure && file && file->entry() && file->position() >= file->entry()->size()) return;
+  if ((failure ? failed : short_reads).fetch_add(1) >= (failure ? 64u : 16u)) return;
+  REXKRNL_WARN("{}: '{}' offset {:#x} length {:#x}: {} ({:#x}), {} bytes read", function,
+               file ? file->path() : std::string("?"), offset, length,
+               failure ? "failed" : "short", uint32_t(result), bytes_read);
+}
+}  // namespace
 
 struct CreateOptions {
   // https://processhacker.sourceforge.io/doc/ntioapi_8h.html
@@ -216,6 +237,7 @@ u32 NtReadFile_entry(u32 file_handle, u32 event_handle, mapped_void apc_routine_
       result = file->Read(buffer.guest_address(), buffer_length,
                           byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr) : -1,
                           &bytes_read, apc_context.guest_address());
+      LogReadAnomaly("NtReadFile", file.get(), byte_offset, buffer_length, bytes_read, result);
       if (io_status_block) {
         io_status_block->status = result;
         io_status_block->information = bytes_read;
@@ -319,6 +341,9 @@ u32 NtReadFileScatter_entry(u32 file_handle, u32 event_handle, mapped_void apc_r
       result = file->ReadScatter(segment_array.guest_address(), length,
                                  byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr) : -1,
                                  &bytes_read, apc_context.guest_address());
+      LogReadAnomaly("NtReadFileScatter", file.get(),
+                     byte_offset_ptr ? static_cast<uint64_t>(*byte_offset_ptr) : 0, length,
+                     bytes_read, result);
       if (io_status_block) {
         io_status_block->status = result;
         io_status_block->information = bytes_read;
