@@ -9,10 +9,19 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <string>
 #include <string_view>
 
+#include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/system/gpu_plugin.h>
+
+// Defined in the plugin: its config value reaches it when the plugin loads (late registration),
+// before rex_gpu_create runs.
+REXCVAR_DEFINE_STRING(gpu_backend, "any", "GPU",
+                      "GPU backend of the Xenos plugin when the host asks for any: any (the first "
+                      "compiled in, D3D12 before Vulkan), d3d12 or vulkan")
+    .allowed({"any", "d3d12", "vulkan"});
 
 #if REX_HAS_D3D12
 #include <rex/graphics/d3d12/graphics_system.h>
@@ -37,7 +46,9 @@ extern "C" REX_GPU_PLUGIN_EXPORT rex::system::IGraphicsSystem* rex_gpu_create(
     return nullptr;
   }
 
-  std::string_view backend = info->backend ? info->backend : "any";
+  std::string backend = info->backend ? info->backend : "any";
+  if (backend == "any") backend = REXCVAR_GET(gpu_backend);
+  REXLOG_INFO("rexgpu-xenos: backend '{}'", backend);
 #if REX_HAS_D3D12
   if (backend == "any" || backend == "d3d12") {
     return new rex::graphics::d3d12::D3D12GraphicsSystem();
