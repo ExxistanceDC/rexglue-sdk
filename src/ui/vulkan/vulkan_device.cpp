@@ -419,6 +419,7 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
        ++queue_family_index) {
     QueueFamily& queue_family = device->queue_families_[queue_family_index];
     const VkQueueFamilyProperties& queue_family_properties = queue_families[queue_family_index];
+    queue_family.queue_flags = queue_family_properties.queueFlags;
 
     const VkQueueFlags queue_unsupported_flags = ~queue_family_properties.queueFlags;
 
@@ -505,6 +506,19 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   if (device->queue_family_sparse_binding_ != UINT32_MAX) {
     device->queue_families_[device->queue_family_sparse_binding_].queues.resize(std::max(
         size_t(1), device->queue_families_[device->queue_family_sparse_binding_].queues.size()));
+  }
+  // vulkan_enable_all_features: a queue of the first transfer-only family as well, for a host's
+  // renderer sharing the device (its copies into the CPU's memory need not wait behind the
+  // frames queued on the graphics queue, as D3D12's copy queue does not).
+  if (with_gpu_emulation && REXCVAR_GET(vulkan_enable_all_features)) {
+    for (uint32_t i = 0; i < queue_family_count; ++i) {
+      const VkQueueFlags flags = queue_families[i].queueFlags;
+      if ((flags & VK_QUEUE_TRANSFER_BIT) && !(flags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))) {
+        device->queue_families_[i].queues.resize(
+            std::max(size_t(1), device->queue_families_[i].queues.size()));
+        break;
+      }
+    }
   }
 
   size_t max_enabled_queues_per_family = 0;
