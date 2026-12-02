@@ -60,6 +60,12 @@ class InputSystem : public system::IInputSystem {
   void AddUIInputBlocker();
   void RemoveUIInputBlocker();
 
+  /// While set, the guest reads only the devices `filter` accepts (an app driving the game
+  /// itself with a device of its own): the others read as idle but stay connected, their
+  /// keystrokes are dropped, and GetStateForUI still reads them. An empty filter clears it;
+  /// buttons held then stay masked until released, as with the UI blockers.
+  void SetGuestDeviceFilter(std::function<bool(const DeviceInfo&)> filter);
+
   bool GetVibrationEnabled() const;
   void ToggleVibration();
 
@@ -78,6 +84,11 @@ class InputSystem : public system::IInputSystem {
   /// the player's hands.
   DeviceId ChooseDeviceForUser(uint32_t user_index) const;
 
+  /// The user's devices merged; with `for_guest` and a guest device filter, the devices it
+  /// refuses still count as connected but add nothing.
+  X_RESULT MergeState(uint32_t user_index, bool for_guest, X_INPUT_STATE* out_state);
+  bool GuestReads(DeviceId id) const;
+  void MaskHeldButtons();
   void UpdateConnectedUser(uint32_t user_index, bool connected);
   void AdjustDeadzoneLevels(uint32_t user_index, X_INPUT_GAMEPAD* gamepad) const;
   X_INPUT_VIBRATION ModifyVibrationLevel(const X_INPUT_VIBRATION* vibration) const;
@@ -100,6 +111,7 @@ class InputSystem : public system::IInputSystem {
   std::array<std::pair<JoystickValue, JoystickValue>, kMaxGuestUsers> user_max_joystick_value_ = {};
 
   std::atomic<int> ui_input_blockers_{0};
+  std::function<bool(const DeviceInfo&)> guest_device_filter_;  // under mutex_
   // Masked out per user until the guest sees them released.
   std::array<uint16_t, kMaxGuestUsers> consumed_buttons_ = {};
 

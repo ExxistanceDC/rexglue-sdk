@@ -282,7 +282,7 @@ X_RESULT InputSystem::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
     return X_ERROR_SUCCESS;
   }
 
-  X_RESULT result = GetStateForUI(user_index, out_state);
+  X_RESULT result = MergeState(user_index, true, out_state);
 
   if (result == X_ERROR_SUCCESS && out_state && user_index < kMaxGuestUsers &&
       consumed_buttons_[user_index] != 0) {
@@ -296,6 +296,11 @@ X_RESULT InputSystem::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
 }
 
 X_RESULT InputSystem::GetStateForUI(uint32_t user_index, X_INPUT_STATE* out_state) {
+  return MergeState(user_index, false, out_state);
+}
+
+X_RESULT InputSystem::MergeState(uint32_t user_index, bool for_guest,
+                                 X_INPUT_STATE* out_state) {
   SCOPE_profile_cpu_f("hid");
   std::lock_guard lock(mutex_);
   if (!assignment_) {
@@ -308,6 +313,7 @@ X_RESULT InputSystem::GetStateForUI(uint32_t user_index, X_INPUT_STATE* out_stat
 
   X_INPUT_STATE merged = {};
   bool any = false;
+  bool any_merged = false;
   for (DeviceId id : ids) {
     auto* driver = DriverForDevice(id);
     if (!driver) {
@@ -317,10 +323,15 @@ X_RESULT InputSystem::GetStateForUI(uint32_t user_index, X_INPUT_STATE* out_stat
     if (driver->GetDeviceState(id, &state) != X_ERROR_SUCCESS) {
       continue;
     }
+    any = true;
+    if (for_guest && !GuestReads(id)) {
+      // Connected, but the guest does not see what it does.
+      continue;
+    }
     active_devices_.Observe(user_index, id, state.gamepad);
-    if (!any) {
+    if (!any_merged) {
       merged = state;
-      any = true;
+      any_merged = true;
     } else {
       MergeInto(merged, state);
     }
@@ -347,6 +358,27 @@ void InputSystem::AddUIInputBlocker() {
 
 void InputSystem::RemoveUIInputBlocker() {
   std::lock_guard lock(mutex_);
+  MaskHeldButtons();
+  ui_input_blockers_.fetch_sub(1);
+}
+
+void InputSystem::SetGuestDeviceFilter(std::function<bool(const DeviceInfo&)> filter) {
+  std::lock_guard lock(mutex_);
+  if (!filter) {
+    MaskHeldButtons();
+  }
+  guest_device_filter_ = std::move(filter);
+}
+
+bool InputSystem::GuestReads(DeviceId id) const {
+  if (!guest_device_filter_) {
+    return true;
+  }
+  const DeviceInfo* info = DeviceInfoFor(id);
+  return info && guest_device_filter_(*info);
+}
+
+void InputSystem::MaskHeldButtons() {
   // Whatever is held right now stays masked until released, so the press that
   // dismissed the dialog is not also read as a press in the game.
   X_INPUT_STATE state = {};
@@ -355,8 +387,6 @@ void InputSystem::RemoveUIInputBlocker() {
       consumed_buttons_[user_index] |= static_cast<uint16_t>(state.gamepad.buttons);
     }
   }
-
-  ui_input_blockers_.fetch_sub(1);
 }
 
 bool InputSystem::GetVibrationEnabled() const {
@@ -480,6 +510,15 @@ X_RESULT InputSystem::GetKeystroke(uint32_t user_index, uint32_t flags,
   for (DeviceId id : ids) {
     auto* driver = DriverForDevice(id);
     if (!driver) {
+      continue;
+    }
+    if (!GuestReads(id)) {
+      // Drained, so nothing typed now arrives once the guest reads it again.
+      X_INPUT_KEYSTROKE dropped = {};
+      X_RESULT result = driver->GetDeviceKeystroke(id, flags, &dropped);
+      if (result != X_ERROR_DEVICE_NOT_CONNECTED) {
+        any_connected = true;
+      }
       continue;
     }
     X_RESULT result = driver->GetDeviceKeystroke(id, flags, out_keystroke);
