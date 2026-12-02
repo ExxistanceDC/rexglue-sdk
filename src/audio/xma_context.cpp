@@ -478,16 +478,11 @@ void XmaContext::SwapInputBuffer(XMA_CONTEXT_DATA* data) {
 }
 
 void XmaContext::UpdateLoopStatus(XMA_CONTEXT_DATA* data) {
-  if (data->loop_count == 0) {
+  if (!IsAtLoopEnd(*data)) {
     return;
   }
 
   const uint32_t loop_start = std::max(kBitsPerPacketHeader, data->loop_start);
-  const uint32_t loop_end = std::max(kBitsPerPacketHeader, data->loop_end);
-
-  if (data->input_buffer_read_offset != loop_end) {
-    return;
-  }
 
   data->input_buffer_read_offset = loop_start;
   loop_start_skip_pending_ = true;
@@ -797,10 +792,16 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
 
   // Loop-end frame: decode it here (output limited to loop_subframe_end),
   // jump to loop_start afterwards in the next-offset step.
-  bool is_loop_end_frame = false;
-  if (data->loop_count > 0) {
-    const uint32_t loop_end = std::max(kBitsPerPacketHeader, data->loop_end);
-    is_loop_end_frame = (data->input_buffer_read_offset == loop_end);
+  const bool is_loop_end_frame = IsAtLoopEnd(*data);
+  if (data->loop_count > 0 && data->loop_end < kBitsPerPacketHeader) {
+    // Once per run, so a log shows whether a title sets such a loop (it used to be taken as a loop
+    // end at the first frame of every input buffer).
+    static std::atomic<bool> reported{false};
+    if (!reported.exchange(true, std::memory_order_relaxed)) {
+      REXAPU_INFO("XmaContext {}: loop end {} lies inside the packet header (loop count {}): no loop",
+                  id(), static_cast<uint32_t>(data->loop_end),
+                  static_cast<uint32_t>(data->loop_count));
+    }
   }
 
   if (!data->output_buffer_block_count) {
