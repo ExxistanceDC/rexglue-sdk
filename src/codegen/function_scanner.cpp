@@ -14,6 +14,7 @@
 #include "ppc/opcode.h"
 
 #include <algorithm>
+#include <array>
 #include <queue>
 #include <set>
 #include <stack>
@@ -1294,6 +1295,18 @@ BoundsInfo scanForBounds(DecodedBinary& decoded, uint32_t bctrAddr, const CodeRe
       "scanForBounds: bctr=0x{:08X} region=[0x{:08X}-0x{:08X}] funcStart=0x{:08X} expectedReg=r{}",
       bctrAddr, region.start, region.end, funcStart, expectedReg);
 
+  // Compilers often copy the switch value before bounds-checking the original:
+  //   mr r28, r3 ; cmplwi cr6, r3, 9 ; bgt default ; ... lbzx r0, r12, r28 ; ... bctr
+  // Remember the nearest compare on each register; when the backward scan reaches
+  // `mr expectedReg, rS` and a compare on rS sits within a few instructions after it,
+  // that compare bounds the index as well.
+  constexpr uint32_t kMaxCopyToCompareDistance = 4 * 4;
+  struct CompareSeen {
+    uint32_t addr = 0;
+    uint32_t maxEntries = 0;
+  };
+  std::array<CompareSeen, 32> comparesSeen{};
+
   uint32_t scanAddr = bctrAddr;
   for (int i = 0; i < backwardScanLimit && scanAddr >= scanLowerBound + 4; i++) {
     scanAddr -= 4;
@@ -1307,6 +1320,24 @@ BoundsInfo scanForBounds(DecodedBinary& decoded, uint32_t bctrAddr, const CodeRe
       break;
 
     using namespace rex::codegen::ppc;
+
+    if ((insn->opcode == Opcode::cmpli || insn->opcode == Opcode::cmpi) && insn->D.RA < 32 &&
+        comparesSeen[insn->D.RA].addr == 0) {
+      comparesSeen[insn->D.RA] = {scanAddr, static_cast<uint32_t>(insn->D.d) + 1};
+    }
+
+    if (insn->opcode == Opcode::mr && insn->X.RA == expectedReg && insn->X.RT < 32) {
+      const CompareSeen& seen = comparesSeen[insn->X.RT];
+      if (seen.addr != 0 && seen.addr - scanAddr <= kMaxCopyToCompareDistance) {
+        result.maxEntries = seen.maxEntries;
+        result.indexReg = expectedReg;
+        result.found = true;
+        REXCODEGEN_TRACE("scanForBounds: bounds via copy mr r{}, r{} at 0x{:08X}, maxEntries={}",
+                         expectedReg, static_cast<unsigned>(insn->X.RT), scanAddr,
+                         result.maxEntries);
+        return result;
+      }
+    }
 
     // Look for cmpli/cmpi followed by conditional branch
     if (insn->opcode == Opcode::cmpli) {
