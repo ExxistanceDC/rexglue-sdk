@@ -75,6 +75,14 @@ struct GpuDrawInfo {
   const GpuMemoryRange* memory_ranges = nullptr;
   uint32_t memory_range_count = 0;
   bool is_resolve = false;  // RB_MODECONTROL selects an EDRAM copy
+
+  // Viz queries (PM4_VIZ_QUERY, see IGpuObserver::OnVizQuery). The first dword of PM4_DRAW_INDX:
+  // bits 0-5 a query ID, bit 8 set when the draw renders only if that query found something
+  // visible (0 for PM4_DRAW_INDX_2). The backends ignore the condition and render the draw.
+  uint32_t viz_query_condition = 0;
+  // PA_SC_VIZ_QUERY enables a query and kills the draw's pixels after the hierarchical Z test:
+  // the draw only feeds the query. The backends do not execute it.
+  bool viz_query_test = false;
 };
 
 // A frame being presented (VdSwap). Pointers are valid only for the duration of the call.
@@ -123,6 +131,25 @@ class IGpuObserver {
 
   // A draw packet that passed predication, before the backend executes it.
   virtual void OnDraw(const GpuDrawInfo& draw) { (void)draw; }
+
+  // PM4_VIZ_QUERY: begin or end viz query `id` (0-63). Between them, draws with PA_SC_VIZ_QUERY
+  // enabled count towards it. The backends answer every query "visible".
+  virtual void OnVizQuery(uint32_t id, bool end) {
+    (void)id;
+    (void)end;
+  }
+
+  // PM4_EVENT_WRITE_ZPD (D3D occlusion queries): the GPU writes its running sample counters
+  // (xenos::xe_gpu_depth_sample_counts) to `sample_counts_address` once the work before the event
+  // is done; D3D subtracts a query's begin counters from its end counters. `end`: D3D marked the
+  // structure (0xFFFFFEED) as a query's end, and polls it until the counters replace the marks.
+  // Returning true claims the event: the observer writes the counters (later, when it has
+  // measured them) and the backend writes nothing - the backends' own answer is a fixed count.
+  virtual bool OnOcclusionQuery(uint32_t sample_counts_address, bool end) {
+    (void)sample_counts_address;
+    (void)end;
+    return false;
+  }
 
   // The guest presented a frame (VdSwap).
   virtual void OnSwap(const GpuSwapInfo& swap) { (void)swap; }

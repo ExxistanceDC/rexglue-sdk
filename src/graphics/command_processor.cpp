@@ -652,6 +652,22 @@ void CommandProcessor::NotifyObservers(Fn&& fn) {
   }
 }
 
+bool CommandProcessor::ObserverClaimsOcclusionQuery() {
+  if (!graphics_system_ || !graphics_system_->observer_count()) return false;
+  // Set by D3D as BE but struct ABI is LE.
+  const uint32_t kQueryFinished = rex::byte_swap(0xFFFFFEED);
+  const uint32_t address = register_file_->values[XE_GPU_REG_RB_SAMPLE_COUNT_ADDR];
+  auto* counts = memory_->TranslatePhysical<xenos::xe_gpu_depth_sample_counts*>(address);
+  if (!counts) return false;
+  const bool end = counts->ZPass_A == kQueryFinished || counts->ZPass_B == kQueryFinished ||
+                   counts->ZFail_A == kQueryFinished || counts->ZFail_B == kQueryFinished;
+  bool claimed = false;
+  NotifyObservers([&](system::IGpuObserver& o) {
+    if (o.OnOcclusionQuery(address, end)) claimed = true;
+  });
+  return claimed;
+}
+
 bool CommandProcessor::GetObserverSwapSource(system::GpuSwapSource& source) {
   if (!graphics_system_) return false;
   const uint32_t count = graphics_system_->observer_count();
@@ -1474,6 +1490,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
   uint32_t initiator = reader->ReadAndSwap<uint32_t>();
   // Writeback initiator.
   WriteRegister(XE_GPU_REG_VGT_EVENT_INITIATOR, initiator & 0x3F);
+  if (ObserverClaimsOcclusionQuery()) return true;
 
   // Occlusion queries:
   // This command is send on query begin and end.
@@ -1590,43 +1607,46 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
 
   if (draw_succeeded) {
     auto viz_query = register_file_->Get<reg::PA_SC_VIZ_QUERY>();
-    if (!(viz_query.viz_query_ena && viz_query.kill_pix_post_hi_z)) {
+    // A draw that only feeds a viz query is not executed; observers still see it.
+    const bool viz_query_test = viz_query.viz_query_ena && viz_query.kill_pix_post_hi_z;
+    bool major_mode_explicit =
+        xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type);
+    if (graphics_system_->observer_count()) {
+      system::GpuDrawInfo info;
+      info.registers = register_file_->values;
+      info.register_count = RegisterFile::kRegisterCount;
+      info.primitive_type = uint32_t(vgt_draw_initiator.prim_type);
+      info.index_count = vgt_draw_initiator.num_indices;
+      info.source_select = uint32_t(vgt_draw_initiator.source_select);
+      info.major_mode_explicit = major_mode_explicit;
+      if (is_indexed) {
+        info.index_base = index_buffer_info.guest_base;
+        info.index_length_bytes = index_buffer_info.length;
+        info.index_format = uint32_t(index_buffer_info.format);
+        info.index_endianness = uint32_t(index_buffer_info.endianness);
+      }
+      if (Shader* vs = active_vertex_shader_) {
+        info.vertex_shader_ucode = vs->ucode_dwords();
+        info.vertex_shader_dwords = uint32_t(vs->ucode_dword_count());
+        info.vertex_shader_hash = vs->ucode_data_hash();
+        GetShaderUsage(*vs, &info.vertex_shader_usage);
+      }
+      if (Shader* ps = active_pixel_shader_) {
+        info.pixel_shader_ucode = ps->ucode_dwords();
+        info.pixel_shader_dwords = uint32_t(ps->ucode_dword_count());
+        info.pixel_shader_hash = ps->ucode_data_hash();
+        GetShaderUsage(*ps, &info.pixel_shader_usage);
+      }
+      info.viz_query_condition = viz_query_condition;
+      info.viz_query_test = viz_query_test;
+      CollectObserverMemoryRanges(info);
+      NotifyObservers([&](system::IGpuObserver& o) { o.OnDraw(info); });
+    }
+    if (!viz_query_test) {
       // TODO(Triang3l): Don't drop the draw call completely if the vertex
       // shader has memexport.
       // TODO(Triang3l || JoelLinn): Handle this properly in the render
       // backends.
-
-      bool major_mode_explicit =
-          xenos::IsMajorModeExplicit(vgt_draw_initiator.major_mode, vgt_draw_initiator.prim_type);
-      if (graphics_system_->observer_count()) {
-        system::GpuDrawInfo info;
-        info.registers = register_file_->values;
-        info.register_count = RegisterFile::kRegisterCount;
-        info.primitive_type = uint32_t(vgt_draw_initiator.prim_type);
-        info.index_count = vgt_draw_initiator.num_indices;
-        info.source_select = uint32_t(vgt_draw_initiator.source_select);
-        info.major_mode_explicit = major_mode_explicit;
-        if (is_indexed) {
-          info.index_base = index_buffer_info.guest_base;
-          info.index_length_bytes = index_buffer_info.length;
-          info.index_format = uint32_t(index_buffer_info.format);
-          info.index_endianness = uint32_t(index_buffer_info.endianness);
-        }
-        if (Shader* vs = active_vertex_shader_) {
-          info.vertex_shader_ucode = vs->ucode_dwords();
-          info.vertex_shader_dwords = uint32_t(vs->ucode_dword_count());
-          info.vertex_shader_hash = vs->ucode_data_hash();
-          GetShaderUsage(*vs, &info.vertex_shader_usage);
-        }
-        if (Shader* ps = active_pixel_shader_) {
-          info.pixel_shader_ucode = ps->ucode_dwords();
-          info.pixel_shader_dwords = uint32_t(ps->ucode_dword_count());
-          info.pixel_shader_hash = ps->ucode_data_hash();
-          GetShaderUsage(*ps, &info.pixel_shader_usage);
-        }
-        CollectObserverMemoryRanges(info);
-        NotifyObservers([&](system::IGpuObserver& o) { o.OnDraw(info); });
-      }
       draw_succeeded = IssueDraw(vgt_draw_initiator.prim_type, vgt_draw_initiator.num_indices,
                                  is_indexed ? &index_buffer_info : nullptr, major_mode_explicit);
       if (!draw_succeeded) {
@@ -1838,6 +1858,9 @@ bool CommandProcessor::ExecutePacketType3_VIZ_QUERY(memory::RingBuffer* reader, 
 
   uint32_t id = dword0 & 0x3F;
   uint32_t end = dword0 & 0x100;
+  if (graphics_system_->observer_count()) {
+    NotifyObservers([&](system::IGpuObserver& o) { o.OnVizQuery(id, end != 0); });
+  }
   if (!end) {
     // begin a new viz query @ id
     // On hardware this clears the internal state of the scan converter (which

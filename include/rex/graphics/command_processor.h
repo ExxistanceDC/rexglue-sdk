@@ -297,6 +297,9 @@ class CommandProcessor {
   void NotifyObservers(Fn&& fn);
   // The frame an observer supplies to present instead of the backend's (the first that does).
   bool GetObserverSwapSource(system::GpuSwapSource& source);
+  // PM4_EVENT_WRITE_ZPD at RB_SAMPLE_COUNT_ADDR: tells the observers; true when one claims the
+  // event (it writes the sample counters; the backend must not).
+  bool ObserverClaimsOcclusionQuery();
   // Fills the constant/fetch usage of a shader for observers, analyzing it if needed.
   void GetShaderUsage(Shader& shader, system::GpuShaderUsage* usage);
   string::StringBuffer observer_ucode_disasm_buffer_;

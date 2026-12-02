@@ -656,6 +656,11 @@ bool VulkanCommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuff
   assert_true(count == 1);
   uint32_t initiator = reader->ReadAndSwap<uint32_t>();
   WriteRegister(XE_GPU_REG_VGT_EVENT_INITIATOR, initiator & 0x3F);
+  if (ObserverClaimsOcclusionQuery()) {
+    // An observer answers: any host query of ours is abandoned.
+    if (active_occlusion_query_.valid) DisableHostOcclusionQueries();
+    return true;
+  }
 
   uint32_t sample_count_addr = register_file_->values[XE_GPU_REG_RB_SAMPLE_COUNT_ADDR];
   auto* sample_counts =
