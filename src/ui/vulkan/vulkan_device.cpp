@@ -244,6 +244,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
       if (REXCVAR_GET(vulkan_enable_all_features)) {
         XE_UI_VULKAN_STRUCT_EXTENSION(EXT_conditional_rendering)
         XE_UI_VULKAN_STRUCT_EXTENSION(EXT_sample_locations)
+        // A host renderer keeping 24-bit unorm depth in a 32-bit float image (devices without
+        // D24_UNORM_S8_UINT) sets its depth bias in unorm units.
+        XE_UI_VULKAN_STRUCT_EXTENSION(EXT_depth_bias_control)
       }
     }
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
@@ -320,6 +323,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceConditionalRenderingFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT>
       features_EXT_conditional_rendering;
+  VulkanFeatures<VkPhysicalDeviceDepthBiasControlFeaturesEXT,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_BIAS_CONTROL_FEATURES_EXT>
+      features_EXT_depth_bias_control;
   const bool all_features = with_gpu_emulation && REXCVAR_GET(vulkan_enable_all_features);
   VulkanFeatures<VkPhysicalDeviceVulkan13Features,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES>
@@ -361,6 +367,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_EXT_conditional_rendering) {
       features_EXT_conditional_rendering.Link(supported_features_2, device_create_info);
+    }
+    if (device->extensions_.ext_EXT_depth_bias_control) {
+      features_EXT_depth_bias_control.Link(supported_features_2, device_create_info);
     }
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0)) {
       features_1_3.Link(supported_features_2, device_create_info);
@@ -791,6 +800,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     if (device->extensions_.ext_EXT_conditional_rendering) {
       features_EXT_conditional_rendering.enabled.conditionalRendering =
           features_EXT_conditional_rendering.supported.conditionalRendering;
+    }
+    if (device->extensions_.ext_EXT_depth_bias_control) {
+      enable_all(features_EXT_depth_bias_control);
     }
     REXLOG_INFO("* every supported feature (vulkan_enable_all_features)");
   }

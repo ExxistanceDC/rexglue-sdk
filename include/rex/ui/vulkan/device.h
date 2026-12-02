@@ -202,6 +202,7 @@ class VulkanDevice {
     // Enabled with vulkan_enable_all_features only (for a host renderer sharing the device).
     bool ext_EXT_conditional_rendering = false;  // #82
     bool ext_EXT_sample_locations = false;       // #144
+    bool ext_EXT_depth_bias_control = false;     // #284
   };
 
   const Extensions& extensions() const { return extensions_; }
