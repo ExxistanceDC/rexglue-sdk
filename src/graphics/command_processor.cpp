@@ -27,6 +27,7 @@
 #include <rex/graphics/pipeline/texture/info.h>
 #include <rex/graphics/sampler_info.h>
 #include <rex/graphics/xenos.h>
+#include <rex/hash.h>
 #include <rex/logging.h>
 #include <rex/math.h>
 #include <rex/memory.h>
@@ -74,6 +75,12 @@ REXCVAR_DEFINE_INT32(query_occlusion_fake_sample_count, 1000, "GPU",
     .range(1, 100000)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
+REXCVAR_DEFINE_INT32(gpu_packet_stats, 0, "GPU",
+                     "Log PM4 packet counts (draws in the ring and in indirect buffers, packets "
+                     "by opcode) every N swaps; 0 = off");
+REXCVAR_DEFINE_INT32(gpu_packet_stats_dump_dwords, 0, "GPU",
+                     "With gpu_packet_stats: also log the first N dwords of a few nested "
+                     "(depth 2+) indirect buffers per report");
 REXCVAR_DEFINE_BOOL(async_shader_compilation, true, "GPU",
                     "Compile shaders and create pipelines asynchronously in background "
                     "threads. This reduces stutter but may cause brief visual artifacts while "
@@ -639,6 +646,7 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
   // Execute commands!
   memory::RingBuffer reader(memory_->TranslatePhysical(ptr), count * sizeof(uint32_t));
   reader.set_write_offset(count * sizeof(uint32_t));
+  ++indirect_depth_;
   do {
     if (!ExecutePacket(&reader)) {
       // Return up a level if we encounter a bad packet.
@@ -647,6 +655,66 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
       break;
     }
   } while (reader.read_count());
+  --indirect_depth_;
+}
+
+void CommandProcessor::ReportPacketStats() {
+  const PacketStats& s = packet_stats_;
+  const double frames = double(s.frames ? s.frames : 1);
+  std::string opcodes;
+  for (uint32_t op = 0; op < 128; ++op) {
+    if (s.type3[op]) opcodes += fmt::format(" {:02X}:{:.1f}", op, double(s.type3[op]) / frames);
+  }
+  std::string depths;
+  for (uint32_t d = 0; d < PacketStats::kDepths; ++d) {
+    depths += fmt::format(" [{}{}] draws {:.1f} buffers {:.1f} ({:.0f} dwords)", d,
+                          d + 1 == PacketStats::kDepths ? "+" : "", double(s.draws[d]) / frames,
+                          double(s.indirect_buffers[d]) / frames,
+                          double(s.indirect_dwords[d]) / frames);
+  }
+  size_t reused = 0, same_size = 0;
+  for (const auto& [address, dwords] : s.nested_targets) {
+    auto previous = previous_nested_targets_.find(address);
+    if (previous == previous_nested_targets_.end()) continue;
+    ++reused;
+    if (previous->second == dwords) ++same_size;
+  }
+  std::string samples;
+  size_t n = 0;
+  for (const auto& [address, dwords] : s.nested_targets) {
+    if (n++ == 6) break;
+    samples += fmt::format(" {:08X}+{}", address, dwords);
+  }
+  std::vector<std::pair<uint32_t, uint32_t>> changed(s.nested_changed.begin(),
+                                                     s.nested_changed.end());
+  std::sort(changed.begin(), changed.end(), [](auto& a, auto& b) { return a.second > b.second; });
+  std::string changed_samples;
+  for (size_t i = 0; i < changed.size() && i < 6; ++i) {
+    changed_samples += fmt::format(" {:08X}x{}", changed[i].first, changed[i].second);
+  }
+  REXGPU_INFO(
+      "PM4 per frame over {} frames: predicated-out draws {:.1f}; type0 {:.1f} packets {:.1f} "
+      "registers; by depth:{}; distinct depth-2+ buffers {} ({} also in the last report, {} with "
+      "the same size; e.g.{}); their runs: {} same content as the previous run, {} changed ({} "
+      "buffers, most:{}); type3 by opcode:{}",
+      s.frames, double(s.draws_predicated_out) / frames, double(s.type0_packets) / frames,
+      double(s.type0_registers) / frames, depths, s.nested_targets.size(), reused, same_size,
+      samples, s.nested_runs_same, s.nested_runs_changed, changed.size(), changed_samples,
+      opcodes);
+  if (const int32_t dump = REXCVAR_GET(gpu_packet_stats_dump_dwords); dump > 0) {
+    n = 0;
+    for (const auto& [address, dwords] : s.nested_targets) {
+      if (n++ == 4) break;
+      const auto* words = memory_->TranslatePhysical<const uint32_t*>(address);
+      std::string text;
+      for (uint32_t i = 0; i < std::min<uint32_t>(uint32_t(dump), dwords); ++i) {
+        text += fmt::format(" {:08X}", rex::byte_swap(words[i]));
+      }
+      REXGPU_INFO("PM4 buffer {:08X}+{}:{}", address, dwords, text);
+    }
+  }
+  previous_nested_targets_ = std::move(packet_stats_.nested_targets);
+  packet_stats_ = {};
 }
 
 void CommandProcessor::ExecutePacket(uint32_t ptr, uint32_t count) {
@@ -700,6 +768,11 @@ bool CommandProcessor::ExecutePacketType0(memory::RingBuffer* reader, uint32_t p
     return false;
   }
 
+  if (REXCVAR_GET(gpu_packet_stats) > 0) {
+    ++packet_stats_.type0_packets;
+    packet_stats_.type0_registers += count;
+  }
+
   uint32_t base_index = (packet & 0x7FFF);
   uint32_t write_one_reg = (packet >> 15) & 0x1;
   for (uint32_t m = 0; m < count; m++) {
@@ -744,11 +817,20 @@ bool CommandProcessor::ExecutePacketType3(memory::RingBuffer* reader, uint32_t p
   // & 1 == predicate - when set, we do bin check to see if we should execute
   // the packet. Only type 3 packets are affected.
   // We also skip predicated swaps, as they are never valid (probably?).
+  const bool is_draw = opcode == PM4_DRAW_INDX || opcode == PM4_DRAW_INDX_2;
+  const bool stats = REXCVAR_GET(gpu_packet_stats) > 0;
   if (packet & 1) {
     bool any_pass = (bin_select_ & bin_mask_) != 0;
     if (!any_pass || opcode == PM4_XE_SWAP) {
+      if (stats && is_draw) ++packet_stats_.draws_predicated_out;
       reader->AdvanceRead(count * sizeof(uint32_t));
       return true;
+    }
+  }
+  if (stats) {
+    ++packet_stats_.type3[opcode];
+    if (is_draw) {
+      ++packet_stats_.draws[std::min(indirect_depth_, PacketStats::kDepths - 1)];
     }
   }
 
@@ -960,6 +1042,10 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
 
   IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
 
+  if (const int32_t every = REXCVAR_GET(gpu_packet_stats); every > 0) {
+    if (++packet_stats_.frames >= uint64_t(every)) ReportPacketStats();
+  }
+
   ++counter_;
   return true;
 }
@@ -971,6 +1057,27 @@ bool CommandProcessor::ExecutePacketType3_INDIRECT_BUFFER(memory::RingBuffer* re
   uint32_t list_length = reader->ReadAndSwap<uint32_t>();
   assert_zero(list_length & ~0xFFFFF);
   list_length &= 0xFFFFF;
+  if (REXCVAR_GET(gpu_packet_stats) > 0) {
+    // The buffer runs one level below the packet that calls it.
+    const uint32_t depth = std::min(indirect_depth_ + 1, PacketStats::kDepths - 1);
+    ++packet_stats_.indirect_buffers[depth];
+    packet_stats_.indirect_dwords[depth] += list_length;
+    if (depth >= 2) {
+      packet_stats_.nested_targets[list_ptr] = list_length;
+      const uint64_t hash = XXH3_64bits(memory_->TranslatePhysical(list_ptr),
+                                        size_t(list_length) * sizeof(uint32_t));
+      auto [it, inserted] = nested_hashes_.try_emplace(list_ptr, hash);
+      if (!inserted) {
+        if (it->second == hash) {
+          ++packet_stats_.nested_runs_same;
+        } else {
+          ++packet_stats_.nested_runs_changed;
+          ++packet_stats_.nested_changed[list_ptr];
+          it->second = hash;
+        }
+      }
+    }
+  }
   ExecuteIndirectBuffer(GpuToCpu(list_ptr), list_length);
   return true;
 }

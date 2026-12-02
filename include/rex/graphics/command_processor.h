@@ -263,6 +263,33 @@ class CommandProcessor {
   uint64_t bin_select_ = 0xFFFFFFFFull;
   uint64_t bin_mask_ = 0xFFFFFFFFull;
 
+  // What the command stream contained since the last gpu_packet_stats report.
+  struct PacketStats {
+    uint64_t frames = 0;
+    uint64_t type0_packets = 0;
+    uint64_t type0_registers = 0;
+    uint64_t type3[128] = {};  // executed, by opcode
+    // By nesting depth: [0] primary ring, [1] an indirect buffer called from the ring, [2] one
+    // called from that, [3] deeper. Buffers are counted at the depth they run at.
+    static constexpr uint32_t kDepths = 4;
+    uint64_t draws[kDepths] = {};  // executed draw packets
+    uint64_t draws_predicated_out = 0;  // draw packets skipped by the bin predicate
+    uint64_t indirect_buffers[kDepths] = {};
+    uint64_t indirect_dwords[kDepths] = {};
+    // Distinct buffers called at depth >= 2, by guest physical address -> size in dwords.
+    std::unordered_map<uint32_t, uint32_t> nested_targets;
+    // Runs of a nested buffer whose contents equal / differ from its previous run.
+    uint64_t nested_runs_same = 0;
+    uint64_t nested_runs_changed = 0;
+    std::unordered_map<uint32_t, uint32_t> nested_changed;  // address -> changed runs
+  };
+  PacketStats packet_stats_;
+  std::unordered_map<uint32_t, uint32_t> previous_nested_targets_;  // last report's set
+  // Content hash of each nested buffer's last run (address -> xxh64 of its dwords).
+  std::unordered_map<uint32_t, uint64_t> nested_hashes_;
+  uint32_t indirect_depth_ = 0;
+  void ReportPacketStats();
+
   Shader* active_vertex_shader_ = nullptr;
   Shader* active_pixel_shader_ = nullptr;
 
