@@ -238,7 +238,10 @@ bool Memory::Initialize() {
     return false;
   }
   REXSYS_DEBUG("Installed MMIO handler for physical address translation");
+#if REX_PLATFORM_LINUX
+  // Linux only: elsewhere the host's own query is cheap (VirtualQuery, mach_vm_region).
   mmio_handler_->SetWatchQuery(WatchQueryThunk, this);
+#endif
 
   // ?
   uint32_t unk_phys_alloc;
