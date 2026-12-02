@@ -9,24 +9,77 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <charconv>
 #include <sstream>
 
 #include <fmt/format.h>
 
+#include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xam/user_profile.h>
+
+namespace {
+constexpr uint64_t kDefaultXuid = 0xB13EBABEBABEBABE;
+
+// "E00000685AED4C1A" or "0xE00000685AED4C1A" -> the value; false when it is not 1-16 hex digits,
+// or zero (content of XUID 0 is the shared store of every profile's downloads).
+bool ParseXuid(std::string_view text, uint64_t& xuid) {
+  if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+    text.remove_prefix(2);
+  }
+  if (text.empty() || text.size() > 16) {
+    return false;
+  }
+  uint64_t value = 0;
+  auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value, 16);
+  if (ec != std::errc() || ptr != text.data() + text.size() || value == 0) {
+    return false;
+  }
+  xuid = value;
+  return true;
+}
+}  // namespace
+
+// The signed-in profile. Saves are keyed by its XUID: the runtime keeps them under
+// <content root>\<XUID>\<title id>\, and titles may derive their save keys from it (Forza
+// Motorsport 4 does: XamUserGetSigninInfo's offline XUID). Set an Xbox 360 profile's offline
+// XUID (the profile id in its saves' STFS header, E0000...) to load that profile's saves.
+// 58410A1F checks the XUID against a mask of 0x00C0000000000000 (3<<54): if those bits are set,
+// it prevents the user from playing ("You do not have permissions to perform this operation").
+REXCVAR_DEFINE_STRING(user_xuid, "B13EBABEBABEBABE", "Kernel",
+                      "XUID of the signed-in profile, 16 hex digits. Saves live under "
+                      "<content root>\\<XUID>\\ and titles may derive save keys from it: set an "
+                      "Xbox 360 profile's offline XUID (E0000...) to use that profile's saves")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart)
+    .validator([](std::string_view v) {
+      uint64_t xuid = 0;
+      return ParseXuid(v, xuid);
+    });
+
+REXCVAR_DEFINE_STRING(user_gamertag, "User", "Kernel",
+                      "Gamertag of the signed-in profile (at most 15 characters)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart)
+    .validator([](std::string_view v) { return !v.empty() && v.size() <= 15; });
 
 namespace rex {
 namespace system {
 namespace xam {
 
 UserProfile::UserProfile() {
-  // 58410A1F checks the user XUID against a mask of 0x00C0000000000000 (3<<54),
-  // if non-zero, it prevents the user from playing the game.
-  // "You do not have permissions to perform this operation."
-  xuid_ = 0xB13EBABEBABEBABE;
-  name_ = "User";
+  xuid_ = kDefaultXuid;
+  if (!ParseXuid(REXCVAR_GET(user_xuid), xuid_)) {
+    REXSYS_WARN("user_xuid '{}' is not a hex XUID, using {:016X}", REXCVAR_GET(user_xuid),
+                kDefaultXuid);
+    xuid_ = kDefaultXuid;
+  }
+  name_ = REXCVAR_GET(user_gamertag);
+  if (name_.empty() || name_.size() > 15) {
+    name_ = "User";
+  }
+  if (xuid_ != kDefaultXuid || name_ != "User") {
+    REXSYS_INFO("Signed-in profile: XUID {:016X}, gamertag '{}'", xuid_, name_);
+  }
 
   // https://cs.rin.ru/forum/viewtopic.php?f=38&t=60668&hilit=gfwl+live&start=195
   // https://github.com/arkem/py360/blob/master/py360/constants.py
