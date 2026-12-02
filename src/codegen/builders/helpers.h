@@ -291,6 +291,14 @@ inline void emitAtomicLoadReserve(BuilderContext& ctx, const char* ptr_type, con
  *
  * Pattern: EA = rA + rB; cr0 = CAS(EA, reserved, bswap(rS))
  *
+ * The compare-exchange is the compiler builtin, not std::atomic: freestanding generated code
+ * ([project] freestanding = true) has no C++ library. Upstream 7f7c92e / ea222e9 (v0.10.1) emit
+ * std::atomic<T>::compare_exchange_strong(acq_rel, acquire) on the unsigned fields with CR0.SO
+ * no longer copied from XER.SO; this emits the same operation as __atomic_compare_exchange_n.
+ * The expected value is a copy of the reservation, so a failed store leaves the reservation
+ * register as lwarx / ldarx loaded it (compare_exchange_strong would write the value it found
+ * back into it).
+ *
  * @param ctx The builder context
  * @param ptr_type The pointer type (e.g., "uint32_t", "uint64_t")
  * @param bswap_func The byte-swap builtin (e.g., "__builtin_bswap32")
@@ -305,11 +313,11 @@ inline void emitAtomicStoreConditional(BuilderContext& ctx, const char* ptr_type
   ctx.println("\t{}.lt = 0;", ctx.cr(0));
   ctx.println("\t{}.gt = 0;", ctx.cr(0));
   ctx.println(
-      "\t{}.eq = reinterpret_cast<std::atomic<{}>*>(REX_RAW_ADDR({}))"
-      "->compare_exchange_strong({}.{}, {}({}.{}), "
-      "std::memory_order_acq_rel, std::memory_order_acquire);",
-      ctx.cr(0), ptr_type, ctx.ea(), ctx.reserved(), field, bswap_func, ctx.r(ctx.insn.operands[0]),
-      field);
+      "\t{{ {} reserved_expected = {}.{}; {}.eq = __atomic_compare_exchange_n("
+      "reinterpret_cast<{}*>(REX_RAW_ADDR({})), &reserved_expected, {}({}.{}), false, "
+      "__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE); }}",
+      ptr_type, ctx.reserved(), field, ctx.cr(0), ptr_type, ctx.ea(), bswap_func,
+      ctx.r(ctx.insn.operands[0]), field);
 }
 
 //=============================================================================
