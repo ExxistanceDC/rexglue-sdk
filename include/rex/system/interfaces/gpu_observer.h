@@ -114,6 +114,10 @@ struct GpuSwapInfo {
 struct GpuSwapSource {
   // D3D12: an ID3D12Resource* 2D texture (mip 0 is read) in a state compute shaders can read
   // (NON_PIXEL_SHADER_RESOURCE included).
+  // Vulkan: the VkImage of a 2D texture, with `vulkan_view` a sampled view of its mip 0 (the
+  // view's format and component mapping are the frame's; srv_format and srv_mapping are not
+  // used) and `vulkan_layout` the VkImageLayout it is in and stays in. The backend makes the
+  // observer's earlier writes to it visible itself (a barrier from all commands before it).
   void* resource = nullptr;
   uint32_t srv_format = 0;   // DXGI_FORMAT of the view
   uint32_t srv_mapping = 0;  // D3D12 Shader4ComponentMapping of the view
@@ -139,6 +143,11 @@ struct GpuSwapSource {
   uint32_t hudless_srv_mapping = 0;
   // The app's identity of the frame, which the present hook is given with its presents (0: none).
   uint64_t frame_id = 0;
+  // Vulkan: `resource`'s view and layout (above), and its size in texels (Vulkan has no query;
+  // D3D12 reads the resource's): `width` x `height` scaled to it at a resolution scale.
+  uint64_t vulkan_view = 0;
+  uint32_t vulkan_layout = 0;
+  uint32_t vulkan_width = 0, vulkan_height = 0;
 };
 
 // Receives, in command-stream order, what a GPU plugin's command processor executes: for tools and

@@ -2318,9 +2318,29 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
   uint32_t frontbuffer_width_unscaled = 0, frontbuffer_height_unscaled = 0;
   xenos::TextureFormat frontbuffer_format;
   bool swap_source_needs_rb_swap = false;
-  VkImageView swap_texture_view = texture_cache_->RequestSwapTexture(
-      frontbuffer_width_scaled, frontbuffer_height_scaled, frontbuffer_format,
-      &frontbuffer_width_unscaled, &frontbuffer_height_unscaled, &swap_source_needs_rb_swap);
+  // An observer rendering the frame itself on this device (a native renderer) may supply it: its
+  // image, view and layout (GpuSwapSource), the work producing it submitted to this queue before.
+  system::GpuSwapSource observer_source;
+  const bool from_observer = GetObserverSwapSource(observer_source) && observer_source.vulkan_view;
+  VkImage observer_image = VK_NULL_HANDLE;
+  VkImageLayout swap_texture_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  VkImageView swap_texture_view = VK_NULL_HANDLE;
+  if (from_observer) {
+    observer_image = reinterpret_cast<VkImage>(observer_source.resource);
+    swap_texture_view = reinterpret_cast<VkImageView>(uintptr_t(observer_source.vulkan_view));
+    swap_texture_layout = VkImageLayout(observer_source.vulkan_layout);
+    frontbuffer_format = xenos::TextureFormat(observer_source.guest_format);
+    frontbuffer_width_unscaled = observer_source.width;
+    frontbuffer_height_unscaled = observer_source.height;
+    frontbuffer_width_scaled =
+        observer_source.vulkan_width ? observer_source.vulkan_width : observer_source.width;
+    frontbuffer_height_scaled =
+        observer_source.vulkan_height ? observer_source.vulkan_height : observer_source.height;
+  } else {
+    swap_texture_view = texture_cache_->RequestSwapTexture(
+        frontbuffer_width_scaled, frontbuffer_height_scaled, frontbuffer_format,
+        &frontbuffer_width_unscaled, &frontbuffer_height_unscaled, &swap_source_needs_rb_swap);
+  }
   if (swap_texture_view == VK_NULL_HANDLE) {
     REXGPU_ERROR("XELOG_GPU PRESENT: swap_texture_view=NULL");
     return;
@@ -2413,15 +2433,29 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
   kernel::xboxkrnl::VdQueryVideoMode(&video_mode);
   uint32_t display_width = std::max(uint32_t(1), uint32_t(video_mode.display_width));
   uint32_t display_height = std::max(uint32_t(1), uint32_t(video_mode.display_height));
+  if (from_observer && observer_source.display_width && observer_source.display_height) {
+    display_width = observer_source.display_width;
+    display_height = observer_source.display_height;
+  }
 
   presenter->RefreshGuestOutput(
       guest_output_width, guest_output_height, display_width, display_height,
       [this, guest_output_width, guest_output_height, frontbuffer_format, swap_texture_view,
-       swap_post_effect,
-       swap_source_needs_rb_swap](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
+       swap_post_effect, swap_source_needs_rb_swap, observer_image,
+       swap_texture_layout](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
         // In case the swap command is the only one in the frame.
         if (!BeginSubmission(true)) {
           return false;
+        }
+        // An observer's image: its writes (earlier submissions on this queue) made visible to
+        // the reads below; it stays in its layout.
+        if (observer_image != VK_NULL_HANDLE) {
+          PushImageMemoryBarrier(observer_image, ui::vulkan::util::InitializeSubresourceRange(),
+                                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                                 swap_texture_layout, swap_texture_layout);
         }
 
         auto& vulkan_context =
@@ -2594,7 +2628,7 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
         VkDescriptorImageInfo swap_descriptor_source_image_info;
         swap_descriptor_source_image_info.sampler = VK_NULL_HANDLE;
         swap_descriptor_source_image_info.imageView = swap_texture_view;
-        swap_descriptor_source_image_info.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        swap_descriptor_source_image_info.imageLayout = swap_texture_layout;
         VkWriteDescriptorSet swap_descriptor_source_write;
         swap_descriptor_source_write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         swap_descriptor_source_write.pNext = nullptr;
