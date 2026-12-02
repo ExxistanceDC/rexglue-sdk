@@ -102,6 +102,11 @@ std::filesystem::path ContentManager::ResolvePackageRoot(uint64_t xuid, XContent
 std::filesystem::path ContentManager::ResolvePackagePath(uint64_t xuid,
                                                          const XCONTENT_AGGREGATE_DATA& data) {
   uint64_t used_xuid = (data.xuid != uint64_t(-1) && data.xuid != 0) ? uint64_t(data.xuid) : xuid;
+  if (path_override_) {
+    if (auto path = path_override_(used_xuid, data); !path.empty()) {
+      return path;
+    }
+  }
 
   // DLCs are stored in common directory
   if (data.content_type == XContentType::kMarketplaceContent) {

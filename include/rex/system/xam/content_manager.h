@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -182,6 +183,16 @@ class ContentManager {
   // and writes a .header file for XAM enumeration.
   X_RESULT InstallContent(const std::filesystem::path& package_path);
 
+  // The app can keep a package somewhere of its own: when set, called for every package path the
+  // manager resolves (opening, listing a package's files, existence checks); a non-empty result
+  // is used instead of content_root/xuid/title_id/content_type/file_name/. Set it before the
+  // title runs; it may be called on any thread.
+  using PackagePathOverride =
+      std::function<std::filesystem::path(uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data)>;
+  void SetPackagePathOverride(PackagePathOverride path_override) {
+    path_override_ = std::move(path_override);
+  }
+
  private:
   std::filesystem::path ResolvePackageRoot(uint64_t xuid, XContentType content_type,
                                            uint32_t title_id = -1);
@@ -198,6 +209,7 @@ class ContentManager {
 
   KernelState* kernel_state_;
   std::filesystem::path root_path_;
+  PackagePathOverride path_override_;
 
   // TODO(benvanik): remove use of global lock, it's bad here!
   rex::thread::global_critical_region global_critical_region_;
