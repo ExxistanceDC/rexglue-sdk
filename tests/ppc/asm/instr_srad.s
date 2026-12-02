@@ -151,3 +151,104 @@ test_srad_7_constant:
   #_ REGISTER_OUT r4 0xFFFFFFFFFFFFFFFF
   #_ REGISTER_OUT r5 100
   #_ REGISTER_OUT r6 1
+
+test_srad_ca_1:
+  #_ REGISTER_IN r4 0x8000000000000000
+  #_ REGISTER_IN r5 0x40
+  srad r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001
+
+test_srad_ca_2:
+  #_ REGISTER_IN r4 0x8000000000000000
+  #_ REGISTER_IN r5 0x64
+  srad r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001
+
+test_srad_ca_3:
+  #_ REGISTER_IN r4 0x8000000000000000
+  #_ REGISTER_IN r5 0x7F
+  srad r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001
+
+test_srad_ca_4:
+  #_ REGISTER_IN r4 0x8000000000000001
+  #_ REGISTER_IN r5 0x40
+  srad r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001
+
+test_srad_ca_5:
+  #_ REGISTER_IN r4 0x5
+  #_ REGISTER_IN r5 0x40
+  srad r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0x0000000000000000
+  #_ REGISTER_OUT r6 0x0000000000000000
+
+test_srad_ca_6:
+  #_ REGISTER_IN r4 0x8000000000000000
+  #_ REGISTER_IN r5 0x3F
+  srad r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000000
+
+# FM4ever: negative values at shift 0 and 63, shift counts with bits above the 7 srad reads, and a
+# negative value whose shifted-out bits are not all zero.
+test_srad_ca_7:
+  #_ REGISTER_IN r4 0x8000000000000000
+  #_ REGISTER_IN r5 0x0
+  srad r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0x8000000000000000
+  #_ REGISTER_OUT r6 0x0000000000000000
+
+test_srad_ca_8:
+  #_ REGISTER_IN r4 0x8000000000000001
+  #_ REGISTER_IN r5 0x3F
+  srad r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001
+
+test_srad_ca_9:
+  #_ REGISTER_IN r4 0x8000000000000000
+  #_ REGISTER_IN r5 0xC0
+  srad r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001
+
+test_srad_ca_10:
+  #_ REGISTER_IN r4 0x8000000000000000
+  #_ REGISTER_IN r5 0x80
+  srad r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0x8000000000000000
+  #_ REGISTER_OUT r6 0x0000000000000000
+
+test_srad_ca_11:
+  #_ REGISTER_IN r4 0xFFFFFFFFFFFFFFF0
+  #_ REGISTER_IN r5 0x5
+  srad r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001

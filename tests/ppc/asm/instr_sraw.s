@@ -195,3 +195,104 @@ test_sraw_9_constant:
   #_ REGISTER_OUT r4 0xFFFFFFFFFFFFFFFF
   #_ REGISTER_OUT r5 32
   #_ REGISTER_OUT r6 1
+
+test_sraw_ca_1:
+  #_ REGISTER_IN r4 0x80000000
+  #_ REGISTER_IN r5 0x20
+  sraw r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001
+
+test_sraw_ca_2:
+  #_ REGISTER_IN r4 0x80000000
+  #_ REGISTER_IN r5 0x21
+  sraw r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001
+
+test_sraw_ca_3:
+  #_ REGISTER_IN r4 0x80000000
+  #_ REGISTER_IN r5 0x3F
+  sraw r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001
+
+test_sraw_ca_4:
+  #_ REGISTER_IN r4 0xC0000000
+  #_ REGISTER_IN r5 0x20
+  sraw r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001
+
+test_sraw_ca_5:
+  #_ REGISTER_IN r4 0x7FFFFFFF
+  #_ REGISTER_IN r5 0x28
+  sraw r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0x0000000000000000
+  #_ REGISTER_OUT r6 0x0000000000000000
+
+test_sraw_ca_6:
+  #_ REGISTER_IN r4 0x80000000
+  #_ REGISTER_IN r5 0x1F
+  sraw r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000000
+
+# FM4ever: negative values at shift 0 and 31, a shift count with bits above the 6 sraw reads, the
+# high word ignored at shift 32, and a negative value whose shifted-out bits are not all zero.
+test_sraw_ca_7:
+  #_ REGISTER_IN r4 0x80000000
+  #_ REGISTER_IN r5 0x0
+  sraw r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFF80000000
+  #_ REGISTER_OUT r6 0x0000000000000000
+
+test_sraw_ca_8:
+  #_ REGISTER_IN r4 0x80000001
+  #_ REGISTER_IN r5 0x1F
+  sraw r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001
+
+test_sraw_ca_9:
+  #_ REGISTER_IN r4 0x80000000
+  #_ REGISTER_IN r5 0x40
+  sraw r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFF80000000
+  #_ REGISTER_OUT r6 0x0000000000000000
+
+test_sraw_ca_10:
+  #_ REGISTER_IN r4 0x0000000180000000
+  #_ REGISTER_IN r5 0x20
+  sraw r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001
+
+test_sraw_ca_11:
+  #_ REGISTER_IN r4 0x00000000FFFFFFF0
+  #_ REGISTER_IN r5 0x5
+  sraw r3, r4, r5
+  adde r6, r0, r0
+  blr
+  #_ REGISTER_OUT r3 0xFFFFFFFFFFFFFFFF
+  #_ REGISTER_OUT r6 0x0000000000000001
