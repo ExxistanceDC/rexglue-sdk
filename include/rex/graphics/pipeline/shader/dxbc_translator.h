@@ -236,6 +236,13 @@ class DxbcShaderTranslator : public ShaderTranslator {
     // taking into account the potential relation with occlusion queries (but
     // should be safe at least temporarily).
     kSysFlag_ROVDepthStencilEarlyWrite_Shift,
+    // Host render targets: clamp color i to the 7e3 range ([0, 31.875], NaN to 0, alpha to
+    // [0, 1]) before output, as k_2_10_10_10_FLOAT stores it - a float16 host target would keep
+    // larger values and infinities, which blending turns into NaN (infinity * 0).
+    kSysFlag_ClampColor0To7e3_Shift,
+    kSysFlag_ClampColor1To7e3_Shift,
+    kSysFlag_ClampColor2To7e3_Shift,
+    kSysFlag_ClampColor3To7e3_Shift,
 
     kSysFlag_Count,
 
@@ -260,6 +267,7 @@ class DxbcShaderTranslator : public ShaderTranslator {
     kSysFlag_ROVDepthWrite = 1u << kSysFlag_ROVDepthWrite_Shift,
     kSysFlag_ROVStencilTest = 1u << kSysFlag_ROVStencilTest_Shift,
     kSysFlag_ROVDepthStencilEarlyWrite = 1u << kSysFlag_ROVDepthStencilEarlyWrite_Shift,
+    kSysFlag_ClampColor0To7e3 = 1u << kSysFlag_ClampColor0To7e3_Shift,
   };
   static_assert(kSysFlag_Count <= 32, "Too many flags in the system constants");
 
