@@ -10,6 +10,7 @@
  */
 
 #include <array>
+#include <cerrno>
 #include <cstring>
 #include <queue>
 #include <string>
@@ -19,6 +20,7 @@
 #include <rex/filesystem.h>
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/devices/stfs_container_device.h>
+#include <rex/logging.h>
 #include <rex/string.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xam/content_device.h>
@@ -533,6 +535,7 @@ static X_RESULT ExtractEntry(rex::filesystem::Entry* entry,
     std::error_code ec;
     std::filesystem::create_directories(dest_path, ec);
     if (ec) {
+      REXSYS_ERROR("InstallContent: cannot make {}: {}", rex::path_to_utf8(dest_path), ec.message());
       return X_ERROR_ACCESS_DENIED;
     }
     return X_ERROR_SUCCESS;
@@ -545,11 +548,15 @@ static X_RESULT ExtractEntry(rex::filesystem::Entry* entry,
   rex::filesystem::File* in_file = nullptr;
   X_STATUS status = entry->Open(rex::filesystem::FileAccess::kFileReadData, &in_file);
   if (status != X_STATUS_SUCCESS) {
+    REXSYS_ERROR("InstallContent: cannot open {} in the package: {:08X}", entry->path(), status);
     return X_ERROR_ACCESS_DENIED;
   }
 
   auto out_file = rex::filesystem::OpenFile(dest_path, "wb");
   if (!out_file) {
+    const int err = errno;
+    REXSYS_ERROR("InstallContent: cannot write {} ({} characters): {}", rex::path_to_utf8(dest_path),
+                 dest_path.native().size(), std::error_code(err, std::generic_category()).message());
     in_file->Destroy();
     return X_ERROR_ACCESS_DENIED;
   }
@@ -559,21 +566,36 @@ static X_RESULT ExtractEntry(rex::filesystem::Entry* entry,
   size_t remaining = entry->size();
   size_t offset = 0;
 
+  // A short read or write (a full disk) fails the install rather than leaving a truncated file
+  // that counts as installed.
+  bool ok = true;
   while (remaining > 0) {
     size_t bytes_read = 0;
     size_t to_read = std::min(remaining, kBufferSize);
     in_file->ReadSync(std::span<uint8_t>(buffer.get(), to_read), offset, &bytes_read);
     if (bytes_read == 0) {
+      REXSYS_ERROR("InstallContent: {} ends early in the package ({} of {} bytes)", entry->path(),
+                   offset, entry->size());
+      ok = false;
       break;
     }
-    fwrite(buffer.get(), 1, bytes_read, out_file);
+    if (fwrite(buffer.get(), 1, bytes_read, out_file) != bytes_read) {
+      REXSYS_ERROR("InstallContent: writing {} failed: {}", rex::path_to_utf8(dest_path),
+                   std::error_code(errno, std::generic_category()).message());
+      ok = false;
+      break;
+    }
     offset += bytes_read;
     remaining -= bytes_read;
   }
 
-  fclose(out_file);
+  if (fclose(out_file) != 0 && ok) {
+    REXSYS_ERROR("InstallContent: writing {} failed: {}", rex::path_to_utf8(dest_path),
+                 std::error_code(errno, std::generic_category()).message());
+    ok = false;
+  }
   in_file->Destroy();
-  return X_ERROR_SUCCESS;
+  return ok ? X_ERROR_SUCCESS : X_ERROR_FUNCTION_FAILED;
 }
 
 X_RESULT ContentManager::InstallContent(const std::filesystem::path& package_path) {
@@ -584,6 +606,7 @@ X_RESULT ContentManager::InstallContent(const std::filesystem::path& package_pat
   // Mount the STFS package as a virtual filesystem device
   auto device = std::make_unique<rex::filesystem::StfsContainerDevice>("", package_path);
   if (!device->Initialize()) {
+    REXSYS_ERROR("InstallContent: {} does not open as an STFS package", rex::path_to_utf8(package_path));
     return X_ERROR_ACCESS_DENIED;
   }
 
@@ -612,6 +635,7 @@ X_RESULT ContentManager::InstallContent(const std::filesystem::path& package_pat
   std::error_code ec;
   std::filesystem::create_directories(install_path, ec);
   if (ec) {
+    REXSYS_ERROR("InstallContent: cannot make {}: {}", rex::path_to_utf8(install_path), ec.message());
     return X_ERROR_ACCESS_DENIED;
   }
 
