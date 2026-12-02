@@ -16,6 +16,7 @@ add_executable(unit_tests
     core/wake_counter_test.cpp
     core/test_switches_test.cpp
     ui/vulkan_present_mode_test.cpp
+    ui/sdl_quit_watch_test.cpp
     ppc/import_function_test.cpp
     ppc/stack_test.cpp
     system/guest_path_test.cpp
