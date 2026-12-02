@@ -339,6 +339,11 @@ void GraphicsSystem::InvalidateGpuMemory() {
   command_processor_->CallInThread([&]() { command_processor_->InvalidateGpuMemory(); });
 }
 
+std::chrono::steady_clock::time_point GraphicsSystem::PresentDueSwapImages() {
+  if (!command_processor_) return std::chrono::steady_clock::time_point::max();
+  return command_processor_->PresentDueSwapImages();
+}
+
 bool GraphicsSystem::AddObserver(system::IGpuObserver* observer) {
   if (!observer) {
     return false;

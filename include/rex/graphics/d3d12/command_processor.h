@@ -209,6 +209,7 @@ class D3D12CommandProcessor : public CommandProcessor {
 
   void IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                  uint32_t frontbuffer_height) override;
+  void PresentQueuedSwapImages(bool all) override;
 
   void OnPrimaryBufferEnd() override;
 
@@ -221,6 +222,20 @@ class D3D12CommandProcessor : public CommandProcessor {
 
  private:
   static constexpr uint32_t kQueueFrames = 3;
+
+  // A swap's image to present (IssueSwap): its texture and view, the guest output size, the shape
+  // it is shown at; queued ones when they are due.
+  struct SwapImage {
+    ID3D12Resource* source;
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv;
+    xenos::TextureFormat format;
+    uint32_t guest_width, guest_height, display_width, display_height;
+    bool frame_end;
+    std::chrono::steady_clock::time_point at;
+  };
+  // Refreshes the presenter's guest output from `image` (gamma, FXAA) and presents it.
+  bool RefreshSwapImage(const SwapImage& image);
+  std::deque<SwapImage> queued_swap_images_;
 
   enum RootParameter : UINT {
     // Keep the size of the root signature at each stage 13 dwords or less

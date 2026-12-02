@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 
@@ -85,6 +86,14 @@ class IGraphicsSystem {
   virtual bool AddObserver(IGpuObserver* observer) {
     (void)observer;
     return false;
+  }
+
+  // Frame interpolation (GpuSwapSource::interpolated_more): presents the swap images queued for
+  // later that are due, and returns when the next one is (time_point::max(): none queued). Only on
+  // the GPU command processor thread - for an observer's long waits (a readback the GPU finishes
+  // behind the in-between images' replays), so the images still go out on time. Default: none.
+  virtual std::chrono::steady_clock::time_point PresentDueSwapImages() {
+    return std::chrono::steady_clock::time_point::max();
   }
 
   // One-shot convenience for callers that don't care about the split.

@@ -116,9 +116,15 @@ struct GpuSwapSource {
   // mapping as `resource`, in the same kind of state), presented first; this frame follows with
   // the next present, a display refresh later with vsync. Null: none.
   void* interpolated = nullptr;
-  // With `interpolated`: how long after the in-between image this frame's image is presented, by
-  // the presenter's own thread (Presenter::PresentNextAt) so the command processor does not wait.
-  // For presents the display does not space (vsync off); 0: at once.
+  // Further in-between images, presented after `interpolated` in this order (a game running at 30:
+  // three images between two frames); null: none.
+  void* interpolated_more[2] = {};
+  // With `interpolated`: how long after each in-between image the next one, and then this frame's
+  // image, is presented, so the command processor does not wait: after one image by the
+  // presenter's own thread (Presenter::PresentNextAt); after several by the command processor
+  // thread when due - from its waits for the game's next commands, between packets, and from the
+  // observer's own waits (IGraphicsSystem::PresentDueSwapImages). For presents the display does
+  // not space (vsync off); 0: at once (several in-between images need it).
   uint64_t interpolated_frame_delay_ns = 0;
 };
 
