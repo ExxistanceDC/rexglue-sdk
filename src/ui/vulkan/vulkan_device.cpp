@@ -251,6 +251,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         if (std::getenv("FM4_VULKAN_PIPELINE_STATS")) {
           XE_UI_VULKAN_STRUCT_EXTENSION(KHR_pipeline_executable_properties)
         }
+        if (const char* wrap = std::getenv("FM4_VULKAN_WRAP_PS"); wrap && std::atoi(wrap) == 1) {
+          XE_UI_VULKAN_STRUCT_EXTENSION(KHR_fragment_shader_barycentric)
+        }
       }
     }
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
@@ -333,6 +336,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR>
       features_KHR_pipeline_executable_properties;
+  VulkanFeatures<VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR>
+      features_KHR_fragment_shader_barycentric;
   const bool all_features = with_gpu_emulation && REXCVAR_GET(vulkan_enable_all_features);
   VulkanFeatures<VkPhysicalDeviceVulkan13Features,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES>
@@ -380,6 +386,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_KHR_pipeline_executable_properties) {
       features_KHR_pipeline_executable_properties.Link(supported_features_2, device_create_info);
+    }
+    if (device->extensions_.ext_KHR_fragment_shader_barycentric) {
+      features_KHR_fragment_shader_barycentric.Link(supported_features_2, device_create_info);
     }
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0)) {
       features_1_3.Link(supported_features_2, device_create_info);
@@ -816,6 +825,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_KHR_pipeline_executable_properties) {
       enable_all(features_KHR_pipeline_executable_properties);
+    }
+    if (device->extensions_.ext_KHR_fragment_shader_barycentric) {
+      enable_all(features_KHR_fragment_shader_barycentric);
     }
     REXLOG_INFO("* every supported feature (vulkan_enable_all_features)");
   }

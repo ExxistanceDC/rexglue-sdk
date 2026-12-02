@@ -206,6 +206,9 @@ class VulkanDevice {
     // Also only while the environment has FM4_VULKAN_PIPELINE_STATS (a test aid: the host renderer
     // reads each pipeline's driver statistics).
     bool ext_KHR_pipeline_executable_properties = false;  // #270
+    // And only while FM4_VULKAN_WRAP_PS=1 (a test switch: the host renderer's wrap in its pixel shaders
+    // reads per-vertex inputs).
+    bool ext_KHR_fragment_shader_barycentric = false;  // #323
   };
 
   const Extensions& extensions() const { return extensions_; }
