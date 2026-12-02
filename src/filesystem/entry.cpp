@@ -12,7 +12,7 @@
 #include <algorithm>
 
 #include <rex/filesystem.h>
-#include <rex/filesystem/device.h>
+#include <rex/filesystem/device.h>  // NoteContentChange
 #include <rex/filesystem/entry.h>
 #include <rex/string.h>
 
@@ -101,9 +101,11 @@ Entry* Entry::CreateEntry(const std::string_view name, uint32_t attributes) {
   }
   auto entry = CreateEntryInternal(name, attributes);
   if (!entry) {
+    NoteContentChange();  // the host may hold it all the same
     return nullptr;
   }
   children_.push_back(std::move(entry));
+  NoteContentChange();
   // TODO(benvanik): resort? would break iteration?
   Touch();
   return children_.back().get();
@@ -118,6 +120,7 @@ bool Entry::Delete(Entry* entry) {
     return false;
   }
   if (!DeleteEntryInternal(entry)) {
+    NoteContentChange();  // the host may have removed part of it
     return false;
   }
   for (auto it = children_.begin(); it != children_.end(); ++it) {
@@ -126,6 +129,7 @@ bool Entry::Delete(Entry* entry) {
       break;
     }
   }
+  NoteContentChange();
   Touch();
   return true;
 }
@@ -145,6 +149,8 @@ X_STATUS Entry::Rename(const std::filesystem::path& file_path) {
   }
 
   X_STATUS status = RenameEntryInternal(path_parts);
+  // Even a failed host rename may have moved something.
+  NoteContentChange();
   if (status != X_STATUS_SUCCESS) {
     return status;
   }
@@ -153,6 +159,7 @@ X_STATUS Entry::Rename(const std::filesystem::path& file_path) {
   absolute_path_ = rex::string::utf8_join_guest_paths(device_->mount_path(), guest_path);
   path_ = guest_path;
   name_ = rex::path_to_utf8(file_path.filename());
+  NoteContentChange();
   return X_STATUS_SUCCESS;
 }
 

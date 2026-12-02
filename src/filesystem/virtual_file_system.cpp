@@ -13,6 +13,8 @@
 #include <rex/logging.h>
 #include <rex/string.h>
 
+#include <chrono>
+
 #include <rex/filesystem/devices/host_path_entry.h>
 
 REXCVAR_DEFINE_BOOL(allow_game_relative_writes, false, "Filesystem",
@@ -34,6 +36,7 @@ VirtualFileSystem::~VirtualFileSystem() {
 bool VirtualFileSystem::RegisterDevice(std::unique_ptr<Device> device) {
   auto global_lock = global_critical_region_.Acquire();
   devices_.emplace_back(std::move(device));
+  NoteContentChange();
   return true;
 }
 
@@ -43,6 +46,7 @@ bool VirtualFileSystem::UnregisterDevice(const std::string_view path) {
     if ((*it)->mount_path() == path) {
       REXFS_DEBUG("Unregistered device: {}", (*it)->mount_path());
       devices_.erase(it);
+      NoteContentChange();
       return true;
     }
   }
@@ -53,6 +57,7 @@ bool VirtualFileSystem::RegisterSymbolicLink(const std::string_view path,
                                              const std::string_view target) {
   auto global_lock = global_critical_region_.Acquire();
   symlinks_.insert({std::string(path), std::string(target)});
+  NoteContentChange();
   REXFS_DEBUG("Registered symbolic link: {} => {}", path, target);
 
   return true;
@@ -69,6 +74,7 @@ bool VirtualFileSystem::UnregisterSymbolicLink(const std::string_view path) {
   REXFS_DEBUG("Unregistered symbolic link: {} => {}", it->first, it->second);
 
   symlinks_.erase(it);
+  NoteContentChange();
   return true;
 }
 
@@ -103,6 +109,122 @@ bool VirtualFileSystem::ResolveSymbolicLink(const std::string_view path, std::st
 }
 
 Entry* VirtualFileSystem::ResolvePath(const std::string_view path) {
+  return ResolvePathOnDevice(path, nullptr, nullptr);
+}
+
+namespace {
+// More distinct paths than a game asks about: past it the cache starts again.
+constexpr size_t kAttributeCacheMaxEntries = size_t(1) << 16;
+
+PathAttributes AttributesOf(const Entry* entry) {
+  PathAttributes a;
+  if (!entry) {
+    return a;
+  }
+  a.create_timestamp = entry->create_timestamp();
+  a.access_timestamp = entry->access_timestamp();
+  a.write_timestamp = entry->write_timestamp();
+  a.allocation_size = entry->allocation_size();
+  a.size = entry->size();
+  a.attributes = entry->attributes();
+  a.found = true;
+  return a;
+}
+}  // namespace
+
+PathAttributes VirtualFileSystem::QueryAttributes(const std::string_view path) {
+  const AttributeCacheMode mode = attribute_cache_mode_.load(std::memory_order_relaxed);
+  const bool observed = static_cast<bool>(attribute_query_observer_);
+  const auto start = observed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+  AttributeQueryEvent event;
+  event.path = path;
+  auto notify = [&]() {
+    if (observed) {
+      event.elapsed_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                      std::chrono::steady_clock::now() - start)
+                                      .count());
+      attribute_query_observer_(event);
+    }
+  };
+
+  // The kept answer, if any. ContentGeneration is read under the cache's lock: a change counted
+  // after it makes the store below give up, and the next lookup drops everything kept.
+  PathAttributes kept;
+  bool have_kept = false;
+  uint64_t generation = 0;
+  {
+    std::lock_guard lock(attribute_cache_mutex_);
+    ++attribute_cache_stats_.queries;
+    if (mode != AttributeCacheMode::kOff) {
+      generation = ContentGeneration();
+      if (attribute_cache_generation_ != generation) {
+        if (!attribute_cache_.empty()) {
+          attribute_cache_.clear();
+          ++attribute_cache_stats_.flushes;
+        }
+        attribute_cache_generation_ = generation;
+      }
+      auto it = attribute_cache_.find(path);
+      if (it != attribute_cache_.end()) {
+        kept = it->second;
+        have_kept = true;
+        if (mode == AttributeCacheMode::kOn) {
+          ++attribute_cache_stats_.hits;
+        }
+      }
+    }
+  }
+  if (have_kept && mode == AttributeCacheMode::kOn) {
+    event.answer = kept;
+    event.from_cache = true;
+    notify();
+    return kept;
+  }
+
+  // As NtQueryFullAttributesFile always did: resolve, then read the entry's fields.
+  bool cacheable = false;
+  std::string mount;
+  Entry* entry = ResolvePathOnDevice(path, &cacheable, observed ? &mount : nullptr);
+  const PathAttributes answer = AttributesOf(entry);
+  event.device = mount;
+  event.cacheable = cacheable;
+  event.answer = answer;
+
+  if (mode != AttributeCacheMode::kOff && (have_kept || cacheable)) {
+    std::lock_guard lock(attribute_cache_mutex_);
+    const bool unchanged =
+        ContentGeneration() == generation && attribute_cache_generation_ == generation;
+    if (have_kept) {
+      // kVerify: the kept answer must be the one just resolved, unless something changed
+      // meanwhile (then the kept answer is dropped at the next lookup anyway).
+      if (unchanged) {
+        ++attribute_cache_stats_.verified;
+        event.verified = true;
+        if (kept != answer) {
+          ++attribute_cache_stats_.mismatches;
+          event.mismatch = true;
+        }
+      }
+    } else if (unchanged) {
+      if (attribute_cache_.size() >= kAttributeCacheMaxEntries) {
+        attribute_cache_.clear();
+        ++attribute_cache_stats_.flushes;
+      }
+      attribute_cache_.emplace(std::string(path), answer);
+      ++attribute_cache_stats_.stores;
+    }
+  }
+  notify();
+  return answer;
+}
+
+AttributeCacheStats VirtualFileSystem::attribute_cache_stats() {
+  std::lock_guard lock(attribute_cache_mutex_);
+  return attribute_cache_stats_;
+}
+
+Entry* VirtualFileSystem::ResolvePathOnDevice(const std::string_view path, bool* out_cacheable,
+                                              std::string* out_mount) {
   auto global_lock = global_critical_region_.Acquire();
 
   // Resolve relative paths
@@ -130,6 +252,12 @@ Entry* VirtualFileSystem::ResolvePath(const std::string_view path) {
   }
 
   const auto& device = *it;
+  if (out_cacheable) {
+    *out_cacheable = device->query_cacheable();
+  }
+  if (out_mount) {
+    *out_mount = device->mount_path();
+  }
   auto relative_path = normalized_path.substr(device->mount_path().size());
   auto* entry = device->ResolvePath(relative_path);
 

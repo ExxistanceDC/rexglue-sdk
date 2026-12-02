@@ -560,19 +560,35 @@ u32 NtQueryFullAttributesFile_entry(ppc_ptr_t<X_OBJECT_ATTRIBUTES> obj_attribs,
     return X_STATUS_OBJECT_NAME_INVALID;
   }
 
-  // Resolve the file using the virtual file system.
-  auto entry = REX_KERNEL_FS()->ResolvePath(target_path);
-  if (entry) {
+  // Resolve the file using the virtual file system. The answer may come from its cache (only for
+  // the disc, the update and marketplace content, dropped at any mount, unmount or change); a
+  // query relative to a directory handle is always resolved, as before.
+  rex::filesystem::PathAttributes attributes;
+  if (root_file) {
+    auto entry = REX_KERNEL_FS()->ResolvePath(target_path);
+    if (entry) {
+      attributes.create_timestamp = entry->create_timestamp();
+      attributes.access_timestamp = entry->access_timestamp();
+      attributes.write_timestamp = entry->write_timestamp();
+      attributes.allocation_size = entry->allocation_size();
+      attributes.size = entry->size();
+      attributes.attributes = entry->attributes();
+      attributes.found = true;
+    }
+  } else {
+    attributes = REX_KERNEL_FS()->QueryAttributes(target_path);
+  }
+  if (attributes.found) {
     // Found.
-    file_info->creation_time = entry->create_timestamp();
-    file_info->last_access_time = entry->access_timestamp();
-    file_info->last_write_time = entry->write_timestamp();
-    file_info->change_time = entry->write_timestamp();
-    file_info->allocation_size = entry->allocation_size();
-    file_info->end_of_file = entry->size();
-    file_info->attributes = entry->attributes();
+    file_info->creation_time = attributes.create_timestamp;
+    file_info->last_access_time = attributes.access_timestamp;
+    file_info->last_write_time = attributes.write_timestamp;
+    file_info->change_time = attributes.write_timestamp;
+    file_info->allocation_size = attributes.allocation_size;
+    file_info->end_of_file = attributes.size;
+    file_info->attributes = attributes.attributes;
 
-    REXKRNL_IMPORT_RESULT("NtQueryFullAttributesFile", "0x0 size={}", (uint64_t)entry->size());
+    REXKRNL_IMPORT_RESULT("NtQueryFullAttributesFile", "0x0 size={}", attributes.size);
     return X_STATUS_SUCCESS;
   }
 

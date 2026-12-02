@@ -75,6 +75,7 @@ bool HostPathEntry::Truncate() {
   if (is_read_only() || (attributes_ & kFileAttributeDirectory)) {
     return false;
   }
+  NoteContentChange();
   auto file_handle = rex::filesystem::FileHandle::OpenExisting(
       host_path_, FileAccess::kGenericWrite,
       static_cast<HostPathDevice*>(device_)->allow_share_delete());
@@ -157,8 +158,12 @@ void HostPathEntry::update() {
     return;
   }
   if (file_info.type == rex::filesystem::FileInfo::Type::kFile) {
-    size_ = file_info.total_size;
-    allocation_size_ = rex::round_up(file_info.total_size, device()->bytes_per_sector());
+    const size_t allocation_size = rex::round_up(file_info.total_size, device()->bytes_per_sector());
+    if (size_ != file_info.total_size || allocation_size_ != allocation_size) {
+      size_ = file_info.total_size;
+      allocation_size_ = allocation_size;
+      NoteContentChange();
+    }
   }
 }
 
@@ -167,6 +172,7 @@ bool HostPathEntry::SetAttributes(uint64_t attributes) {
     return false;
   }
   attributes_ = static_cast<uint32_t>(attributes);
+  NoteContentChange();
   return true;
 }
 
@@ -175,6 +181,7 @@ bool HostPathEntry::SetCreateTimestamp(uint64_t timestamp) {
     return false;
   }
   create_timestamp_ = timestamp;
+  NoteContentChange();
   return true;
 }
 
@@ -183,6 +190,7 @@ bool HostPathEntry::SetAccessTimestamp(uint64_t timestamp) {
     return false;
   }
   access_timestamp_ = timestamp;
+  NoteContentChange();
   return true;
 }
 
@@ -191,6 +199,7 @@ bool HostPathEntry::SetWriteTimestamp(uint64_t timestamp) {
     return false;
   }
   write_timestamp_ = timestamp;
+  NoteContentChange();
   return true;
 }
 

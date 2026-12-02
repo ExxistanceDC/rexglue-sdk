@@ -40,6 +40,17 @@ static const char* kGameContentHeaderDirName = "Headers";
 
 static int content_device_id_ = 0;
 
+namespace {
+// Host-side writes to content folders, which a mounted package's device would not see: counted as
+// changes before and after, so no file-attribute answer kept about them outlives them.
+struct HostContentChange {
+  HostContentChange() { rex::filesystem::NoteContentChange(); }
+  ~HostContentChange() { rex::filesystem::NoteContentChange(); }
+  HostContentChange(const HostContentChange&) = delete;
+  HostContentChange& operator=(const HostContentChange&) = delete;
+};
+}  // namespace
+
 ContentPackage::ContentPackage(KernelState* kernel_state, const std::string_view root_name,
                                const XCONTENT_AGGREGATE_DATA& data,
                                const std::filesystem::path& package_path)
@@ -50,6 +61,9 @@ ContentPackage::ContentPackage(KernelState* kernel_state, const std::string_view
   auto fs = kernel_state_->file_system();
   auto device = std::make_unique<rex::filesystem::HostPathDevice>(device_path_, package_path, false,
                                                                   /*allow_share_delete=*/true);
+  // Marketplace content (DLC, the disc's add-on packages) is read-only on the console: its
+  // file-attribute answers may be cached. Writes through the VFS still invalidate them.
+  device->set_query_cacheable(data.content_type == XContentType::kMarketplaceContent);
   device->Initialize();
   fs->RegisterDevice(std::move(device));
   fs->RegisterSymbolicLink(root_name_ + ":", device_path_);
@@ -275,6 +289,7 @@ X_RESULT ContentManager::CreateContent(const std::string_view root_name, uint64_
   if (std::filesystem::exists(package_path)) {
     return X_ERROR_ALREADY_EXISTS;
   }
+  const HostContentChange change;  // a new folder under the content root
   if (!std::filesystem::create_directories(package_path)) {
     return X_ERROR_ACCESS_DENIED;
   }
@@ -358,6 +373,7 @@ X_RESULT ContentManager::GetContentThumbnail(uint64_t xuid, const XCONTENT_AGGRE
 X_RESULT ContentManager::SetContentThumbnail(uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data,
                                              std::vector<uint8_t> buffer) {
   auto global_lock = global_critical_region_.Acquire();
+  const HostContentChange change;  // a host write into the package's folder
   auto package_path = ResolvePackagePath(xuid, data);
   std::filesystem::create_directories(package_path);
   if (std::filesystem::exists(package_path)) {
@@ -373,6 +389,7 @@ X_RESULT ContentManager::SetContentThumbnail(uint64_t xuid, const XCONTENT_AGGRE
 
 X_RESULT ContentManager::DeleteContent(uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data) {
   auto global_lock = global_critical_region_.Acquire();
+  const HostContentChange change;  // a host-side delete of the package's folder
 
   if (IsContentOpen(data)) {
     // TODO(Gliniak): Get real error code for this case.
@@ -427,6 +444,7 @@ X_RESULT ContentManager::UnmountAndDeleteContent(uint64_t xuid,
   delete package;
 
   // Delete phase: remove package directory and .header file
+  const HostContentChange change;
   auto package_path = ResolvePackagePath(xuid, data);
 
   uint64_t used_xuid = (data.xuid != uint64_t(-1) && data.xuid != 0) ? uint64_t(data.xuid) : xuid;
@@ -599,6 +617,7 @@ static X_RESULT ExtractEntry(rex::filesystem::Entry* entry,
 }
 
 X_RESULT ContentManager::InstallContent(const std::filesystem::path& package_path) {
+  const HostContentChange change;  // extracts into a content folder
   if (!std::filesystem::exists(package_path)) {
     return X_ERROR_FILE_NOT_FOUND;
   }

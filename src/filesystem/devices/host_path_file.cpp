@@ -9,6 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <rex/filesystem/device.h>
 #include <rex/filesystem/devices/host_path_entry.h>
 #include <rex/filesystem/devices/host_path_file.h>
 
@@ -44,6 +45,11 @@ X_STATUS HostPathFile::WriteSync(std::span<const uint8_t> buffer, size_t byte_of
     return X_STATUS_ACCESS_DENIED;
   }
 
+  // A write changes no entry field (update() does, and counts it), but a device whose answers
+  // may be cached is not expected to be written at all: count it.
+  if (entry_ && entry_->device()->query_cacheable()) {
+    NoteContentChange();
+  }
   if (file_handle_->Write(byte_offset, buffer.data(), buffer.size(), out_bytes_written)) {
     return X_STATUS_SUCCESS;
   } else {
@@ -56,6 +62,7 @@ X_STATUS HostPathFile::SetLength(size_t length) {
     return X_STATUS_ACCESS_DENIED;
   }
 
+  NoteContentChange();
   if (file_handle_->SetLength(length)) {
     return X_STATUS_SUCCESS;
   } else {
