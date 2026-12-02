@@ -37,6 +37,7 @@ target_link_libraries(unit_tests PRIVATE
     rexcodegen
     rexruntime
     Catch2::Catch2WithMain
+    xxHash::xxhash  # core/hash_test.cpp includes rex/hash.h, which includes <xxhash.h>
 )
 
 # ReXApp is shipped as source for recomp projects, rather than compiled into
