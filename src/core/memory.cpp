@@ -112,8 +112,18 @@ void copy_and_swap_32_unaligned(void* dest_ptr, const void* src_ptr, size_t coun
   __m128i shufmask = _mm_set_epi8(0x0C, 0x0D, 0x0E, 0x0F, 0x08, 0x09, 0x0A, 0x0B, 0x04, 0x05, 0x06,
                                   0x07, 0x00, 0x01, 0x02, 0x03);
 
-  size_t i;
-  for (i = 0; i + 4 <= count; i += 4) {
+  size_t i = 0;
+#if defined(__AVX2__)
+  // Eight dwords at a time where the build has AVX2 (x86-64-v3): the same bytes, half the steps
+  // (the command processor's constant loads go through here, several a draw).
+  const __m256i shufmask256 = _mm256_broadcastsi128_si256(shufmask);
+  for (; i + 8 <= count; i += 8) {
+    __m256i input = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&src[i]));
+    __m256i output = _mm256_shuffle_epi8(input, shufmask256);
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(&dest[i]), output);
+  }
+#endif
+  for (; i + 4 <= count; i += 4) {
     __m128i input = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&src[i]));
     __m128i output = _mm_shuffle_epi8(input, shufmask);
     _mm_storeu_si128(reinterpret_cast<__m128i*>(&dest[i]), output);
