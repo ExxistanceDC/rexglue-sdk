@@ -72,6 +72,14 @@ class InputSystem : public system::IInputSystem {
   /// an empty function clears it.
   void SetFaceButtonSwap(std::function<bool(const DeviceInfo&)> swap);
 
+  /// While set (a title screen that signs in whichever controller presses start, with the one
+  /// profile on guest user 0): a button pressed on a pad that does not feed user 0, while user 0's
+  /// own pads are idle, makes that pad user 0's (DeviceAssignment::MakeFirstUser), and the guest
+  /// reads users 1 and up as idle but connected, their keystrokes dropped - so a pad that presses
+  /// along with the one in hand (a virtual copy of it) cannot take the press. GetStateForUI still
+  /// reads every user. Cleared, buttons held on users 1 and up stay masked until released.
+  void SetFirstUserFollowsPress(bool follow);
+
   bool GetVibrationEnabled() const;
   void ToggleVibration();
 
@@ -106,6 +114,12 @@ class InputSystem : public system::IInputSystem {
   bool GuestReads(DeviceId id) const;
   void MaskHeldButtons();
   void UpdateConnectedUser(uint32_t user_index, bool connected);
+  /// The stick maxima the deadzones scale against, from the user's device.
+  void ReadStickRange(uint32_t user_index);
+  /// SetFirstUserFollowsPress: hands user 0 to a pad pressed elsewhere.
+  void FollowPress();
+  /// SetFirstUserFollowsPress: the guest reads this user as idle.
+  bool MutedForGuest(uint32_t user_index) const;
   void AdjustDeadzoneLevels(uint32_t user_index, X_INPUT_GAMEPAD* gamepad) const;
   X_INPUT_VIBRATION ModifyVibrationLevel(const X_INPUT_VIBRATION* vibration) const;
 
@@ -130,6 +144,7 @@ class InputSystem : public system::IInputSystem {
   std::function<bool(const DeviceInfo&)> guest_device_filter_;  // under mutex_
   std::function<bool(const DeviceInfo&)> face_button_swap_;     // under mutex_
   bool SwapsFaceButtons(DeviceId id) const;
+  bool first_user_follows_press_ = false;  // under mutex_
   // Masked out per user until the guest sees them released.
   std::array<uint16_t, kMaxGuestUsers> consumed_buttons_ = {};
 

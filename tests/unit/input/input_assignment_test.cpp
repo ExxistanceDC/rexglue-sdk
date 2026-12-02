@@ -312,3 +312,150 @@ TEST_CASE("A and B trade places on the devices the swap accepts", "[input]") {
   REQUIRE(system->GetState(0, &state) == X_ERROR_SUCCESS);
   REQUIRE(static_cast<uint16_t>(state.gamepad.buttons) == X_INPUT_GAMEPAD_B);
 }
+
+namespace {
+
+std::unique_ptr<InputSystem> SlotSystem(FakeDriver** out_driver) {
+  auto driver = std::make_unique<FakeDriver>();
+  *out_driver = driver.get();
+  auto system = std::make_unique<InputSystem>(nullptr);
+  system->AddDriver(std::move(driver));
+  system->SetDeviceAssignment(std::make_unique<SlotAssignment>());
+  return system;
+}
+
+uint16_t Buttons(InputSystem& system, uint32_t user) {
+  X_INPUT_STATE state = {};
+  REQUIRE(system.GetState(user, &state) == X_ERROR_SUCCESS);
+  return static_cast<uint16_t>(state.gamepad.buttons);
+}
+
+}  // namespace
+
+TEST_CASE("SlotAssignment hands user 0 to the chosen pad and back to ordinal 0 with no pads",
+          "[input]") {
+  SlotAssignment slots;
+  slots.OnDevicesChanged({Pad(10, 0), Pad(11, 1), Pad(12, 2)});
+  REQUIRE(slots.MakeFirstUser(Pad(11, 1)));
+  REQUIRE_FALSE(slots.MakeFirstUser(Pad(11, 1)));
+  REQUIRE(For(slots, 0) == std::vector<DeviceId>{static_cast<DeviceId>(11)});
+  REQUIRE(For(slots, 1) == std::vector<DeviceId>{static_cast<DeviceId>(10)});
+  REQUIRE(For(slots, 2) == std::vector<DeviceId>{static_cast<DeviceId>(12)});
+
+  // The chosen pad unplugged: its user waits for it, the others stay where they are.
+  slots.OnDevicesChanged({Pad(10, 0), Pad(12, 2)});
+  REQUIRE(For(slots, 0).empty());
+  REQUIRE(For(slots, 1) == std::vector<DeviceId>{static_cast<DeviceId>(10)});
+  // Back (a new id on its free ordinal): user 0 again.
+  slots.OnDevicesChanged({Pad(10, 0), Pad(13, 1), Pad(12, 2)});
+  REQUIRE(For(slots, 0) == std::vector<DeviceId>{static_cast<DeviceId>(13)});
+
+  // Every pad gone: the next one is user 0 whatever ordinal it takes.
+  slots.OnDevicesChanged({});
+  slots.OnDevicesChanged({Pad(14, 0)});
+  REQUIRE(For(slots, 0) == std::vector<DeviceId>{static_cast<DeviceId>(14)});
+
+  // Synthetic devices are never chosen and stay on user 0; a fifth pad feeds no user.
+  DeviceInfo synthetic = Pad(20, UINT32_MAX);
+  synthetic.synthetic = true;
+  slots.OnDevicesChanged({Pad(14, 0), Pad(15, 1), synthetic});
+  REQUIRE_FALSE(slots.MakeFirstUser(synthetic));
+  REQUIRE_FALSE(slots.MakeFirstUser(Pad(16, 4)));
+  REQUIRE(slots.MakeFirstUser(Pad(15, 1)));
+  REQUIRE(For(slots, 0) ==
+          std::vector<DeviceId>{static_cast<DeviceId>(15), static_cast<DeviceId>(20)});
+  REQUIRE(For(slots, 1) == std::vector<DeviceId>{static_cast<DeviceId>(14)});
+}
+
+TEST_CASE("While user 0 follows the press, the pad that presses becomes user 0", "[input]") {
+  FakeDriver* driver = nullptr;
+  auto system = SlotSystem(&driver);
+  driver->Add(1);
+  driver->Add(2);
+  REQUIRE(Buttons(*system, 0) == 0);
+
+  // Without following, the second pad is user 1.
+  driver->SetButtons(2, X_INPUT_GAMEPAD_A);
+  REQUIRE(Buttons(*system, 0) == 0);
+  REQUIRE(Buttons(*system, 1) == X_INPUT_GAMEPAD_A);
+  driver->SetButtons(2, 0);
+  REQUIRE(Buttons(*system, 1) == 0);
+
+  system->SetFirstUserFollowsPress(true);
+  driver->SetButtons(2, X_INPUT_GAMEPAD_A);
+  REQUIRE(Buttons(*system, 0) == X_INPUT_GAMEPAD_A);
+  REQUIRE(system->GetLastUsedUser() == 0);
+  // The pad that was user 0 is user 1 now, and idle for the guest while following.
+  driver->SetButtons(1, X_INPUT_GAMEPAD_B);
+  REQUIRE(Buttons(*system, 1) == 0);
+  X_INPUT_STATE ui = {};
+  REQUIRE(system->GetStateForUI(1, &ui) == X_ERROR_SUCCESS);
+  REQUIRE(static_cast<uint16_t>(ui.gamepad.buttons) == X_INPUT_GAMEPAD_B);
+  // User 0's pad is still held, so the other pad's press does not take user 0 back.
+  REQUIRE(Buttons(*system, 0) == X_INPUT_GAMEPAD_A);
+
+  system->SetFirstUserFollowsPress(false);
+  // Held as following ended: masked until let go.
+  REQUIRE(Buttons(*system, 1) == 0);
+  driver->SetButtons(1, 0);
+  REQUIRE(Buttons(*system, 1) == 0);
+  driver->SetButtons(1, X_INPUT_GAMEPAD_B);
+  REQUIRE(Buttons(*system, 1) == X_INPUT_GAMEPAD_B);
+  // No longer following: a press on user 1's pad leaves user 0 where it is.
+  driver->SetButtons(2, 0);
+  REQUIRE(Buttons(*system, 0) == 0);
+  REQUIRE(Buttons(*system, 1) == X_INPUT_GAMEPAD_B);
+}
+
+TEST_CASE("A pad pressing along with user 0's own does not take user 0", "[input]") {
+  FakeDriver* driver = nullptr;
+  auto system = SlotSystem(&driver);
+  driver->Add(1);
+  driver->Add(2);  // e.g. a virtual copy of pad 1
+  system->SetFirstUserFollowsPress(true);
+
+  driver->SetButtons(1, X_INPUT_GAMEPAD_A);
+  driver->SetButtons(2, X_INPUT_GAMEPAD_A);
+  REQUIRE(Buttons(*system, 0) == X_INPUT_GAMEPAD_A);
+  REQUIRE(Buttons(*system, 1) == 0);
+
+  X_INPUT_CAPABILITIES caps = {};
+  REQUIRE(system->GetCapabilities(0, 0, &caps) == X_ERROR_SUCCESS);
+  REQUIRE(caps.sub_type == 1);
+}
+
+TEST_CASE("While following, users 1 and up give the guest no keystrokes", "[input]") {
+  FakeDriver* driver = nullptr;
+  auto system = SlotSystem(&driver);
+  driver->Add(1);
+  driver->Add(2);
+  system->SetFirstUserFollowsPress(true);
+  driver->QueueKeystroke(2, 0x5800);
+
+  X_INPUT_KEYSTROKE ks = {};
+  REQUIRE(system->GetKeystroke(1, 0, &ks) == X_ERROR_EMPTY);
+  system->SetFirstUserFollowsPress(false);
+  REQUIRE(system->GetKeystroke(1, 0, &ks) == X_ERROR_SUCCESS);
+}
+
+TEST_CASE("A synthetic device's press does not move user 0", "[input]") {
+  FakeDriver* driver = nullptr;
+  auto system = SlotSystem(&driver);
+  driver->Add(9, true);
+  driver->Add(1);
+  driver->Add(2);
+  system->SetFirstUserFollowsPress(true);
+
+  driver->SetButtons(9, X_INPUT_GAMEPAD_A);
+  REQUIRE(Buttons(*system, 0) == X_INPUT_GAMEPAD_A);
+  driver->SetButtons(9, 0);
+  X_INPUT_CAPABILITIES caps = {};
+  REQUIRE(system->GetCapabilities(1, 0, &caps) == X_ERROR_SUCCESS);
+  REQUIRE(caps.sub_type == 2);
+
+  // The pad moved to user 0 joins the synthetic device there.
+  driver->SetButtons(2, X_INPUT_GAMEPAD_B);
+  REQUIRE(Buttons(*system, 0) == X_INPUT_GAMEPAD_B);
+  REQUIRE(system->GetCapabilities(1, 0, &caps) == X_ERROR_SUCCESS);
+  REQUIRE(caps.sub_type == 1);
+}

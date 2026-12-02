@@ -275,7 +275,13 @@ void InputSystem::UpdateConnectedUser(uint32_t user_index, bool connected) {
     consumed_buttons_[user_index] = 0;
     return;
   }
+  ReadStickRange(user_index);
+}
 
+void InputSystem::ReadStickRange(uint32_t user_index) {
+  if (user_index >= kMaxGuestUsers) {
+    return;
+  }
   // Deadzone percentages scale against the device's own range.
   DeviceId chosen = ChooseDeviceForUser(user_index);
   auto* driver = DriverForDevice(chosen);
@@ -328,6 +334,9 @@ X_RESULT InputSystem::MergeState(uint32_t user_index, bool for_guest,
   }
 
   RefreshDevices();
+  if (for_guest && first_user_follows_press_ && user_index == 0) {
+    FollowPress();
+  }
   std::vector<DeviceId> ids;
   assignment_->DevicesForUser(user_index, ids);
 
@@ -369,6 +378,9 @@ X_RESULT InputSystem::MergeState(uint32_t user_index, bool for_guest,
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
   UpdateConnectedUser(user_index, true);
+  if (for_guest && MutedForGuest(user_index)) {
+    merged.gamepad = {};
+  }
   AdjustDeadzoneLevels(user_index, &merged.gamepad);
   if (static_cast<uint16_t>(merged.gamepad.buttons) != 0 && user_index < kMaxGuestUsers) {
     last_used_user_ = user_index;
@@ -402,6 +414,70 @@ void InputSystem::SetGuestDeviceFilter(std::function<bool(const DeviceInfo&)> fi
 void InputSystem::SetFaceButtonSwap(std::function<bool(const DeviceInfo&)> swap) {
   std::lock_guard lock(mutex_);
   face_button_swap_ = std::move(swap);
+}
+
+void InputSystem::SetFirstUserFollowsPress(bool follow) {
+  std::lock_guard lock(mutex_);
+  if (first_user_follows_press_ == follow) {
+    return;
+  }
+  first_user_follows_press_ = follow;
+  REXLOG_INFO("Guest user 0 {} the controller pressed.", follow ? "follows" : "no longer follows");
+  if (follow) {
+    return;
+  }
+  // What users 1 and up hold as they are read again stays hidden until let go: the press that
+  // started the game, on a copy of the pad in hand, is not also a press of another player.
+  X_INPUT_STATE state = {};
+  for (uint32_t user_index = 1; user_index < kMaxGuestUsers; user_index++) {
+    if (MergeState(user_index, true, &state) == X_ERROR_SUCCESS) {
+      consumed_buttons_[user_index] |= static_cast<uint16_t>(state.gamepad.buttons);
+    }
+  }
+}
+
+bool InputSystem::MutedForGuest(uint32_t user_index) const {
+  return first_user_follows_press_ && user_index != 0;
+}
+
+void InputSystem::FollowPress() {
+  if (!assignment_) {
+    return;
+  }
+  std::vector<DeviceId> first;
+  assignment_->DevicesForUser(0, first);
+  const DeviceInfo* pressed = nullptr;
+  for (const auto& device : devices_) {
+    if (device.synthetic || !GuestReads(device.id)) {
+      continue;
+    }
+    auto* driver = DriverForDevice(device.id);
+    X_INPUT_STATE state = {};
+    if (!driver || driver->GetDeviceState(device.id, &state) != X_ERROR_SUCCESS ||
+        static_cast<uint16_t>(state.gamepad.buttons) == 0) {
+      continue;
+    }
+    if (std::find(first.begin(), first.end(), device.id) != first.end()) {
+      return;  // user 0's own pad is in use: it keeps the user
+    }
+    if (!pressed) {
+      pressed = &device;
+    }
+  }
+  if (!pressed) {
+    return;
+  }
+  const DeviceInfo chosen = *pressed;
+  if (!assignment_->MakeFirstUser(chosen)) {
+    return;
+  }
+  REXLOG_INFO("Controller \"{}\" (connection {}) is guest user 0 now: it pressed a button.",
+              chosen.name, chosen.ordinal);
+  for (uint32_t user_index = 0; user_index < kMaxGuestUsers; user_index++) {
+    if (connected_users_.test(user_index)) {
+      ReadStickRange(user_index);
+    }
+  }
 }
 
 bool InputSystem::SwapsFaceButtons(DeviceId id) const {
@@ -556,7 +632,7 @@ X_RESULT InputSystem::GetKeystroke(uint32_t user_index, uint32_t flags,
     if (!driver) {
       continue;
     }
-    if (!GuestReads(id)) {
+    if (!GuestReads(id) || MutedForGuest(user_index)) {
       // Drained, so nothing typed now arrives once the guest reads it again.
       X_INPUT_KEYSTROKE dropped = {};
       X_RESULT result = driver->GetDeviceKeystroke(id, flags, &dropped);
