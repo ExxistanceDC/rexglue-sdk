@@ -647,6 +647,10 @@ class D3D12CommandProcessor : public CommandProcessor {
   uint32_t readback_buffer_size_ = 0;
   std::unordered_map<uint64_t, ReadbackBuffer> readback_buffers_;
   std::unordered_map<uint64_t, ReadbackBuffer> memexport_readback_buffers_;
+  // Resolves to each destination so far this frame (readback_buffers_ keeps one buffer pair per
+  // destination and occurrence, so a delayed readback returns the same pass of the last frame).
+  std::unordered_map<uint64_t, uint32_t> readback_occurrences_;
+  uint64_t readback_occurrences_frame_ = 0;
 
   static constexpr uint32_t kMaxOcclusionQueries = 8192;
   Microsoft::WRL::ComPtr<ID3D12QueryHeap> occlusion_query_heap_;

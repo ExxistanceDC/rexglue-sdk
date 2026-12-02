@@ -749,6 +749,9 @@ class VulkanCommandProcessor : public CommandProcessor {
   uint64_t vertex_buffers_in_sync_[2] = {};
   std::unordered_map<uint64_t, ReadbackBuffer> readback_buffers_;
   std::unordered_map<uint64_t, ReadbackBuffer> memexport_readback_buffers_;
+  // Resolves to each destination so far this frame (see the D3D12 backend).
+  std::unordered_map<uint64_t, uint32_t> readback_occurrences_;
+  uint64_t readback_occurrences_frame_ = 0;
 
   // The current dynamic state of the graphics pipeline bind point. Note that
   // binding any pipeline to the bind point with static state (even if it's

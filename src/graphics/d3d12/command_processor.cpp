@@ -2923,6 +2923,15 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
 
   bool is_scaled = texture_cache_->IsDrawResolutionScaled();
   uint64_t resolve_key = MakeReadbackResolveKey(written_address, written_length);
+  // A destination resolved several times in a frame (blur passes, one pass per view) gets a buffer
+  // pair per pass: otherwise a delayed readback hands the CPU the previous pass's data. The pass
+  // number goes into bits 26-31 of the length half (resolves are far below 64 MB).
+  if (readback_occurrences_frame_ != frame_current_) {
+    readback_occurrences_.clear();
+    readback_occurrences_frame_ = frame_current_;
+  }
+  const uint32_t occurrence = std::min(readback_occurrences_[resolve_key]++, uint32_t(63));
+  resolve_key ^= uint64_t(occurrence) << 26;
   ReadbackBuffer& rb = readback_buffers_[resolve_key];
   // Delayed readback gives the CPU the previous copy to this destination: a frame or two old for
   // a copy the guest makes every frame (or alternates between buffers), but for one made again

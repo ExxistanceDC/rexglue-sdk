@@ -4479,6 +4479,13 @@ bool VulkanCommandProcessor::IssueCopy_ReadbackResolvePath() {
 
   bool is_scaled = texture_cache_->IsDrawResolutionScaled();
   uint64_t resolve_key = MakeReadbackResolveKey(written_address, written_length);
+  // One buffer pair per destination and pass within the frame (see the D3D12 backend).
+  if (readback_occurrences_frame_ != frame_current_) {
+    readback_occurrences_.clear();
+    readback_occurrences_frame_ = frame_current_;
+  }
+  const uint32_t occurrence = std::min(readback_occurrences_[resolve_key]++, uint32_t(63));
+  resolve_key ^= uint64_t(occurrence) << 26;
   ReadbackBuffer& readback = readback_buffers_[resolve_key];
   // Only copies repeated within the last few frames are delayed (see the D3D12 backend).
   const bool repeated_every_frame = readback.last_used_frame + 8 >= frame_current_;
