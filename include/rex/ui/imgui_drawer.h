@@ -52,6 +52,16 @@ class ImGuiDrawer : public WindowInputListener, public UIDrawer {
   // UI thread can skip the round trip entirely.
   bool HasDialogs() const { return !dialogs_.empty(); }
 
+  // A picture for a dialog to draw (ImGui's ImTextureID is the ImmediateTexture*), from R8G8B8A8
+  // rows; null while no immediate drawer is attached. The dialog keeps it and lets it go before it
+  // closes.
+  std::unique_ptr<ImmediateTexture> CreateTexture(uint32_t width, uint32_t height,
+                                                  const uint8_t* rgba) {
+    if (!immediate_drawer_) return nullptr;
+    return immediate_drawer_->CreateTexture(width, height, ImmediateTextureFilter::kLinear, false,
+                                            rgba);
+  }
+
   // The window the dialogs are drawn in (for its app context: UI thread calls).
   Window* window() const { return window_; }
 

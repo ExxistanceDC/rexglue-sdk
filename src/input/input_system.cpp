@@ -364,10 +364,12 @@ void InputSystem::RemoveUIInputBlocker() {
 
 void InputSystem::SetGuestDeviceFilter(std::function<bool(const DeviceInfo&)> filter) {
   std::lock_guard lock(mutex_);
-  if (!filter) {
+  const bool clearing = !filter;
+  guest_device_filter_ = std::move(filter);
+  if (clearing) {
+    // What the player holds as the game gets the devices back stays hidden from it.
     MaskHeldButtons();
   }
-  guest_device_filter_ = std::move(filter);
 }
 
 bool InputSystem::GuestReads(DeviceId id) const {
@@ -379,11 +381,13 @@ bool InputSystem::GuestReads(DeviceId id) const {
 }
 
 void InputSystem::MaskHeldButtons() {
-  // Whatever is held right now stays masked until released, so the press that
-  // dismissed the dialog is not also read as a press in the game.
+  // Whatever the guest would read as held right now stays masked until released, so the press
+  // that dismissed the dialog is not also read as a press in the game. Only what the guest reads:
+  // with a guest device filter, a button the player holds on another device must not mask the
+  // same button of the device the guest is kept on.
   X_INPUT_STATE state = {};
   for (uint32_t user_index = 0; user_index < kMaxGuestUsers; user_index++) {
-    if (GetStateForUI(user_index, &state) == X_ERROR_SUCCESS) {
+    if (MergeState(user_index, true, &state) == X_ERROR_SUCCESS) {
       consumed_buttons_[user_index] |= static_cast<uint16_t>(state.gamepad.buttons);
     }
   }
