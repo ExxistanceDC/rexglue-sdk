@@ -1531,6 +1531,48 @@ void DxbcShaderTranslator::ROV_HandleAlphaBlendFactorCases(uint32_t src_temp, ui
 }
 
 void DxbcShaderTranslator::CompletePixelShader_WriteToRTVs() {
+  // Motion vector variant (set_motion_vector_target): xy (previous NDC xy - this NDC xy) times
+  // kClipCorrection [10].zw - pixels; -65504 where the previous w is 0 (no motion data: the host
+  // fills such pixels in itself). z 0; w whether the draw covers what is under it, for blending the
+  // vectors like the colour (source alpha over): 1 where colour 0's alpha (biased as written) is at
+  // least 0.5, else 0 (the vectors under it stay).
+  if (MotionVectorTargetBit()) {
+    if (cbuffer_index_clip_correction_ == kBindingIndexUnallocated) {
+      cbuffer_index_clip_correction_ = cbuffer_count_++;
+    }
+    constexpr uint32_t kXYXY = 0b01000100, kZWZW = 0b11101110;
+    uint32_t motion_temp = PushSystemTemp();
+    a_.OpDiv(dxbc::Dest::R(motion_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_motion_, kXYXY),
+             dxbc::Src::V1D(in_reg_ps_motion_, dxbc::Src::kWWWW));
+    a_.OpDiv(dxbc::Dest::R(motion_temp, 0b1100), dxbc::Src::V1D(in_reg_ps_motion_ + 1, kXYXY),
+             dxbc::Src::V1D(in_reg_ps_motion_ + 1, dxbc::Src::kWWWW));
+    a_.OpAdd(dxbc::Dest::R(motion_temp, 0b0011), dxbc::Src::R(motion_temp, kZWZW),
+             -dxbc::Src::R(motion_temp, kXYXY));
+    a_.OpMul(dxbc::Dest::R(motion_temp, 0b0011), dxbc::Src::R(motion_temp),
+             dxbc::Src::CB(cbuffer_index_clip_correction_,
+                           uint32_t(CbufferRegister::kClipCorrection), 10, kZWZW));
+    a_.OpNE(dxbc::Dest::R(motion_temp, 0b0100),
+            dxbc::Src::V1D(in_reg_ps_motion_ + 1, dxbc::Src::kWWWW), dxbc::Src::LF(0.0f));
+    a_.OpMovC(dxbc::Dest::O(motion_vector_target_, 0b0011),
+              dxbc::Src::R(motion_temp, dxbc::Src::kZZZZ), dxbc::Src::R(motion_temp),
+              dxbc::Src::LF(-65504.0f));
+    if (current_shader().writes_color_targets() & 0b1) {
+      a_.OpMul(dxbc::Dest::R(motion_temp, 0b1000),
+               dxbc::Src::R(system_temps_color_[0], dxbc::Src::kWWWW),
+               LoadSystemConstant(SystemConstants::Index::kColorExpBias,
+                                  offsetof(SystemConstants, color_exp_bias), dxbc::Src::kXXXX));
+      a_.OpGE(dxbc::Dest::R(motion_temp, 0b1000), dxbc::Src::R(motion_temp, dxbc::Src::kWWWW),
+              dxbc::Src::LF(0.5f));
+      a_.OpAnd(dxbc::Dest::O(motion_vector_target_, 0b1000),
+               dxbc::Src::R(motion_temp, dxbc::Src::kWWWW), dxbc::Src::LF(1.0f));
+    } else {
+      a_.OpMov(dxbc::Dest::O(motion_vector_target_, 0b1000), dxbc::Src::LF(1.0f));
+    }
+    a_.OpMov(dxbc::Dest::O(motion_vector_target_, 0b0100), dxbc::Src::LF(0.0f));
+    // Release motion_temp.
+    PopSystemTemp();
+  }
+
   uint32_t shader_writes_color_targets = current_shader().writes_color_targets();
   if (!shader_writes_color_targets) {
     return;

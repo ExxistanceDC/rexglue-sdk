@@ -158,6 +158,10 @@ class DxbcShaderTranslator : public ShaderTranslator {
       // uint32_t 1.
       // Pipeline stage and input configuration.
       Shader::HostVertexShaderType host_vertex_shader_type : Shader::kHostVertexShaderTypeBitCount;
+      // With set_clip_correction: the motion vector variant (see set_motion_vector_target) - two
+      // more outputs after the interpolators, XEMOTION0 (this position, without the jitter) and
+      // XEMOTION1 (the previous image's), both in host clip space. Must match the pixel shader's.
+      uint32_t motion_vectors : 1;
     } vertex;
     struct PixelShaderModification {
       // uint32_t 0.
@@ -176,6 +180,10 @@ class DxbcShaderTranslator : public ShaderTranslator {
       uint32_t dynamic_addressable_register_count : 8;
       // Non-ROV - depth / stencil output mode.
       DepthStencilMode depth_stencil_mode : 2;
+      // With set_clip_correction: the motion vector variant (see set_motion_vector_target) - reads
+      // XEMOTION0 / XEMOTION1 after the interpolators and writes their difference to the motion
+      // vector target. Must match the vertex shader's.
+      uint32_t motion_vectors : 1;
     } pixel;
 
     explicit Modification(uint64_t modification_value = 0) : value(modification_value) {
@@ -198,9 +206,10 @@ class DxbcShaderTranslator : public ShaderTranslator {
     kBoolLoopConstants,
     kFetchConstants,
     kDescriptorIndices,
-    // Only with set_clip_correction: float4 [6] - rows 0-3 a matrix, [4].x the enable word (as
+    // Only with set_clip_correction: float4 [11] - rows 0-3 a matrix, [4].x the enable word (as
     // bits: 1 = apply it, 2 = keep the NDC depth from [5].w on), [4].yzw the vertex eye shift,
-    // [5].xyz the pixel eye shift (set_eye_lanes).
+    // [5].xyz the pixel eye shift (set_eye_lanes); rows 6-9 the motion matrix and [10].zw the
+    // motion vector scale (motion vector variants); [10].xy the jitter.
     kClipCorrection,
   };
 
@@ -213,6 +222,20 @@ class DxbcShaderTranslator : public ShaderTranslator {
   // every draw (e.g. as root constants), the enable word 0 for the original frame. Off by default
   // (shaders then declare no such constant buffer).
   void set_clip_correction(bool enable) { clip_correction_ = enable; }
+
+  // Temporal upscaling inputs (with set_clip_correction):
+  // - Jitter: after the NDC scale and offset, every vertex and domain shader adds
+  //   kClipCorrection [10].xy (host NDC) times w to its position's xy - 0 for none.
+  // - Motion vectors, in the modification's motion_vectors variants (vertex and pixel together):
+  //   the vertex shader also outputs its host clip position before the jitter, and the previous
+  //   image's, kClipCorrection rows 6-9 times its guest clip position before the correction (with
+  //   the NDC scale and offset); the pixel shader writes (previous NDC xy - this NDC xy) *
+  //   [10].zw to SV_Target<motion_vector_target> .xy (pixels, previous minus current: [10].zw =
+  //   0.5 * width, -0.5 * height of the viewport) - not when the guest shader writes that target
+  //   itself. A previous w of 0 writes -65504 (no motion data; the host fills such pixels in).
+  //   Its .w is 1 where colour 0's alpha (with the exponent bias) is at least 0.5, else 0: the
+  //   host may blend the vectors by it (source alpha over) for alpha-blended draws.
+  void set_motion_vector_target(uint32_t index) { motion_vector_target_ = index; }
 
   // Eye shift (with set_clip_correction): where a game passes its camera position to shaders in
   // float constants, three lanes (register, component), a redrawn frame's view-dependent shading -
@@ -696,6 +719,17 @@ class DxbcShaderTranslator : public ShaderTranslator {
                               : modification.pixel.interpolator_mask;
   }
 
+  // A motion vector variant's pixel shader writing them: the bit of motion_vector_target_ (not
+  // with the ROV, nor when the guest shader writes that target itself), else 0.
+  uint32_t MotionVectorTargetBit() const {
+    if (!is_pixel_shader() || in_reg_ps_motion_ == UINT32_MAX || edram_rov_used_ ||
+        is_depth_only_pixel_shader_ || motion_vector_target_ >= 4) {
+      return 0;
+    }
+    const uint32_t bit = UINT32_C(1) << motion_vector_target_;
+    return (current_shader().writes_color_targets() & bit) ? 0 : bit;
+  }
+
   // Whether to use switch-case rather than if (pc >= label) for control flow.
   bool UseSwitchForControlFlow() const;
 
@@ -988,8 +1022,10 @@ class DxbcShaderTranslator : public ShaderTranslator {
     kUint4,
     // Render target clamping ranges.
     kFloat4Array4,
-    // User clip planes, clip correction.
+    // User clip planes.
     kFloat4Array6,
+    // Clip correction.
+    kFloat4Array11,
     // Float constants - size written dynamically.
     kFloat4ConstantArray,
     // Bool constants, texture signedness, front/back stencil, render target
@@ -1030,6 +1066,7 @@ class DxbcShaderTranslator : public ShaderTranslator {
   uint32_t cbuffer_index_descriptor_indices_;
   uint32_t cbuffer_index_clip_correction_;
   bool clip_correction_ = false;
+  uint32_t motion_vector_target_ = 1;
   EyeLanes eye_lanes_vertex_, eye_lanes_pixel_;
 
   struct SystemConstantRdef {
@@ -1050,6 +1087,9 @@ class DxbcShaderTranslator : public ShaderTranslator {
   // user_clip_plane_cull, then one SV_CullDistance if vertex_kill_and is used.
   uint32_t out_reg_vs_clip_cull_distances_;
   uint32_t out_reg_vs_point_size_;
+  // Motion vector variants: XEMOTION0 and 1 after the interpolators (UINT32_MAX: none).
+  uint32_t out_reg_vs_motion_;
+  uint32_t in_reg_ps_motion_;
   uint32_t in_reg_ps_interpolators_;
   uint32_t in_reg_ps_point_coordinates_;
   uint32_t in_reg_ps_position_;

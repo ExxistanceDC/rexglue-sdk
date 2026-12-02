@@ -131,6 +131,8 @@ void DxbcShaderTranslator::Reset() {
   out_reg_vs_position_ = UINT32_MAX;
   out_reg_vs_clip_cull_distances_ = UINT32_MAX;
   out_reg_vs_point_size_ = UINT32_MAX;
+  out_reg_vs_motion_ = UINT32_MAX;
+  in_reg_ps_motion_ = UINT32_MAX;
   in_reg_ps_interpolators_ = UINT32_MAX;
   in_reg_ps_point_coordinates_ = UINT32_MAX;
   in_reg_ps_position_ = UINT32_MAX;
@@ -782,6 +784,11 @@ void DxbcShaderTranslator::StartTranslation() {
       out_reg_vs_interpolators_ = out_reg_index;
       out_reg_index += interpolator_register_count;
     }
+    // Motion vector variant: this and the previous image's clip position.
+    if (clip_correction_ && shader_modification.vertex.motion_vectors) {
+      out_reg_vs_motion_ = out_reg_index;
+      out_reg_index += 2;
+    }
     // Position.
     out_reg_vs_position_ = out_reg_index;
     ++out_reg_index;
@@ -803,6 +810,11 @@ void DxbcShaderTranslator::StartTranslation() {
     if (interpolator_register_count) {
       in_reg_ps_interpolators_ = in_reg_index;
       in_reg_index += interpolator_register_count;
+    }
+    // Motion vector variant: the vertex shader's two clip positions (registers as it writes them).
+    if (clip_correction_ && shader_modification.pixel.motion_vectors) {
+      in_reg_ps_motion_ = in_reg_index;
+      in_reg_index += 2;
     }
     // Point coordinates.
     if (shader_modification.pixel.param_gen_point) {
@@ -965,6 +977,21 @@ void DxbcShaderTranslator::CompleteVertexOrDomainShader() {
     ++ucp_clip_cull_distance_next_component_ref;
   }
 
+  // Motion vector variant (set_motion_vector_target): the previous image's clip position, from the
+  // guest clip position before the correction (kClipCorrection rows 6-9).
+  uint32_t motion_temp = UINT32_MAX;
+  if (out_reg_vs_motion_ != UINT32_MAX) {
+    if (cbuffer_index_clip_correction_ == kBindingIndexUnallocated) {
+      cbuffer_index_clip_correction_ = cbuffer_count_++;
+    }
+    motion_temp = PushSystemTemp();
+    for (uint32_t i : {0u, 1u, 2u, 3u}) {
+      a_.OpDP4(dxbc::Dest::R(motion_temp, UINT32_C(1) << i), dxbc::Src::R(system_temp_position_),
+               dxbc::Src::CB(cbuffer_index_clip_correction_,
+                             uint32_t(CbufferRegister::kClipCorrection), 6 + i, dxbc::Src::kXYZW));
+    }
+  }
+
   // Clip correction (set_clip_correction): position = matrix * position when enabled.
   if (clip_correction_) {
     if (cbuffer_index_clip_correction_ == kBindingIndexUnallocated) {
@@ -1018,6 +1045,33 @@ void DxbcShaderTranslator::CompleteVertexOrDomainShader() {
                               offsetof(SystemConstants, ndc_offset), 0b100100),
            dxbc::Src::R(system_temp_position_, dxbc::Src::kWWWW),
            dxbc::Src::R(system_temp_position_));
+
+  if (motion_temp != UINT32_MAX) {
+    // The previous position into host clip space likewise; both out, this one without the jitter.
+    a_.OpMul(dxbc::Dest::R(motion_temp, 0b0111), dxbc::Src::R(motion_temp),
+             LoadSystemConstant(SystemConstants::Index::kNDCScale,
+                                offsetof(SystemConstants, ndc_scale), 0b100100));
+    a_.OpMAd(dxbc::Dest::R(motion_temp, 0b0111),
+             LoadSystemConstant(SystemConstants::Index::kNDCOffset,
+                                offsetof(SystemConstants, ndc_offset), 0b100100),
+             dxbc::Src::R(motion_temp, dxbc::Src::kWWWW), dxbc::Src::R(motion_temp));
+    a_.OpMov(dxbc::Dest::O(out_reg_vs_motion_), dxbc::Src::R(system_temp_position_));
+    a_.OpMov(dxbc::Dest::O(out_reg_vs_motion_ + 1), dxbc::Src::R(motion_temp));
+    // Release motion_temp.
+    PopSystemTemp();
+  }
+
+  // The jitter (temporal upscaling): kClipCorrection [10].xy host NDC, times W.
+  if (clip_correction_) {
+    if (cbuffer_index_clip_correction_ == kBindingIndexUnallocated) {
+      cbuffer_index_clip_correction_ = cbuffer_count_++;
+    }
+    a_.OpMAd(dxbc::Dest::R(system_temp_position_, 0b0011),
+             dxbc::Src::CB(cbuffer_index_clip_correction_,
+                           uint32_t(CbufferRegister::kClipCorrection), 10, dxbc::Src::kXYZW),
+             dxbc::Src::R(system_temp_position_, dxbc::Src::kWWWW),
+             dxbc::Src::R(system_temp_position_));
+  }
 
   // Kill the primitive if needed - check if the shader wants to kill (bits
   // 0:30 of the vertex kill register are not zero - using `and`, not abs or
@@ -1980,6 +2034,9 @@ const DxbcShaderTranslator::ShaderRdefType
         // kFloat4Array6
         {nullptr, dxbc::RdefVariableClass::kVector, dxbc::RdefVariableType::kFloat, 1, 4, 6,
          ShaderRdefTypeIndex::kFloat4},
+        // kFloat4Array11
+        {nullptr, dxbc::RdefVariableClass::kVector, dxbc::RdefVariableType::kFloat, 1, 4, 11,
+         ShaderRdefTypeIndex::kFloat4},
         // kFloat4ConstantArray - float constants - size written dynamically.
         {nullptr, dxbc::RdefVariableClass::kVector, dxbc::RdefVariableType::kFloat, 1, 4, 0,
          ShaderRdefTypeIndex::kFloat4},
@@ -2271,10 +2328,10 @@ void DxbcShaderTranslator::WriteResourceDefinition() {
     auto& constant_clip_correction = *reinterpret_cast<dxbc::RdefVariable*>(
         shader_object_.data() + constant_position_dwords_clip_correction);
     constant_clip_correction.name_ptr = constant_name_ptr_clip_correction;
-    constant_clip_correction.size_bytes = sizeof(float) * 4 * 6;
+    constant_clip_correction.size_bytes = sizeof(float) * 4 * 11;
     constant_clip_correction.flags = dxbc::kRdefVariableFlagUsed;
     constant_clip_correction.type_ptr =
-        types_ptr + sizeof(dxbc::RdefType) * uint32_t(ShaderRdefTypeIndex::kFloat4Array6);
+        types_ptr + sizeof(dxbc::RdefType) * uint32_t(ShaderRdefTypeIndex::kFloat4Array11);
     constant_clip_correction.start_texture = UINT32_MAX;
     constant_clip_correction.start_sampler = UINT32_MAX;
   }
@@ -2359,7 +2416,7 @@ void DxbcShaderTranslator::WriteResourceDefinition() {
         cbuffer.variable_count = 1;
         cbuffer.variables_ptr =
             (constant_position_dwords_clip_correction - blob_position_dwords) * sizeof(uint32_t);
-        cbuffer.size_vector_aligned_bytes = sizeof(float) * 4 * 5;
+        cbuffer.size_vector_aligned_bytes = sizeof(float) * 4 * 11;
       } else {
         assert_unhandled_case(i);
       }
@@ -2700,6 +2757,23 @@ void DxbcShaderTranslator::WriteInputSignature() {
       }
     }
 
+    // Motion vector variant: the vertex shader's two clip positions (XEMOTION0, 1).
+    size_t motion_position = shader_object_.size();
+    if (in_reg_ps_motion_ != UINT32_MAX) {
+      shader_object_.resize(shader_object_.size() + 2 * kParameterDwords);
+      parameter_count += 2;
+      auto motion =
+          reinterpret_cast<dxbc::SignatureParameter*>(shader_object_.data() + motion_position);
+      const uint8_t reads = MotionVectorTargetBit() ? 0b1111 : 0b0000;
+      for (uint32_t i = 0; i < 2; ++i) {
+        motion[i].semantic_index = i;
+        motion[i].component_type = dxbc::SignatureRegisterComponentType::kFloat32;
+        motion[i].register_index = in_reg_ps_motion_ + i;
+        motion[i].mask = 0b1111;
+        motion[i].always_reads_mask = reads;
+      }
+    }
+
     // Point coordinates for PsParamGen (XESPRITETEXCOORD).
     size_t point_coordinates_position = shader_object_.size();
     if (in_reg_ps_point_coordinates_ != UINT32_MAX) {
@@ -2770,6 +2844,13 @@ void DxbcShaderTranslator::WriteInputSignature() {
         interpolators[i].semantic_name_ptr = semantic_offset;
       }
       semantic_offset += dxbc::AppendAlignedString(shader_object_, "TEXCOORD");
+    }
+    if (in_reg_ps_motion_ != UINT32_MAX) {
+      auto motion =
+          reinterpret_cast<dxbc::SignatureParameter*>(shader_object_.data() + motion_position);
+      motion[0].semantic_name_ptr = semantic_offset;
+      motion[1].semantic_name_ptr = semantic_offset;
+      semantic_offset += dxbc::AppendAlignedString(shader_object_, "XEMOTION");
     }
     if (in_reg_ps_point_coordinates_ != UINT32_MAX) {
       auto& point_coordinates = *reinterpret_cast<dxbc::SignatureParameter*>(
@@ -2940,6 +3021,21 @@ void DxbcShaderTranslator::WriteOutputSignature() {
       }
     }
 
+    // Motion vector variant: this and the previous image's clip position (XEMOTION0, 1).
+    size_t motion_position = shader_object_.size();
+    if (out_reg_vs_motion_ != UINT32_MAX) {
+      shader_object_.resize(shader_object_.size() + 2 * kParameterDwords);
+      parameter_count += 2;
+      auto motion =
+          reinterpret_cast<dxbc::SignatureParameter*>(shader_object_.data() + motion_position);
+      for (uint32_t i = 0; i < 2; ++i) {
+        motion[i].semantic_index = i;
+        motion[i].component_type = dxbc::SignatureRegisterComponentType::kFloat32;
+        motion[i].register_index = out_reg_vs_motion_ + i;
+        motion[i].mask = 0b1111;
+      }
+    }
+
     // Position (SV_Position).
     size_t position_position = shader_object_.size();
     shader_object_.resize(shader_object_.size() + kParameterDwords);
@@ -3028,6 +3124,13 @@ void DxbcShaderTranslator::WriteOutputSignature() {
       }
       semantic_offset += dxbc::AppendAlignedString(shader_object_, "TEXCOORD");
     }
+    if (out_reg_vs_motion_ != UINT32_MAX) {
+      auto motion =
+          reinterpret_cast<dxbc::SignatureParameter*>(shader_object_.data() + motion_position);
+      motion[0].semantic_name_ptr = semantic_offset;
+      motion[1].semantic_name_ptr = semantic_offset;
+      semantic_offset += dxbc::AppendAlignedString(shader_object_, "XEMOTION");
+    }
     {
       auto& position =
           *reinterpret_cast<dxbc::SignatureParameter*>(shader_object_.data() + position_position);
@@ -3066,11 +3169,14 @@ void DxbcShaderTranslator::WriteOutputSignature() {
   } else if (is_pixel_shader()) {
     if (!edram_rov_used_) {
       uint32_t color_targets_written = current_shader().writes_color_targets();
+      // With the motion vectors' target.
+      const uint32_t motion_target_bit = MotionVectorTargetBit();
+      const uint32_t targets_written = color_targets_written | motion_target_bit;
 
       // Color render targets (SV_Target#).
       size_t target_position = SIZE_MAX;
-      uint32_t color_targets_written_count = rex::bit_count(color_targets_written);
-      if (color_targets_written) {
+      uint32_t color_targets_written_count = rex::bit_count(targets_written);
+      if (targets_written) {
         target_position = shader_object_.size();
         shader_object_.resize(shader_object_.size() +
                               color_targets_written_count * kParameterDwords);
@@ -3079,7 +3185,7 @@ void DxbcShaderTranslator::WriteOutputSignature() {
             reinterpret_cast<dxbc::SignatureParameter*>(shader_object_.data() + target_position);
         uint32_t target_index = 0;
         for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-          if (!(color_targets_written & (uint32_t(1) << i))) {
+          if (!(targets_written & (uint32_t(1) << i))) {
             continue;
           }
           dxbc::SignatureParameter& target = targets[target_index++];
@@ -3262,7 +3368,7 @@ void DxbcShaderTranslator::WriteShaderCode() {
     ao_.OpDclConstantBuffer(dxbc::Src::CB(dxbc::Src::Dcl, cbuffer_index_clip_correction_,
                                           uint32_t(CbufferRegister::kClipCorrection),
                                           uint32_t(CbufferRegister::kClipCorrection)),
-                            6);
+                            11);
   }
 
   // Samplers.
@@ -3382,6 +3488,11 @@ void DxbcShaderTranslator::WriteShaderCode() {
     for (uint32_t i = 0; i < interpolator_count; ++i) {
       ao_.OpDclOutput(dxbc::Dest::O(out_reg_vs_interpolators_ + i));
     }
+    // Motion vector variant outputs.
+    if (out_reg_vs_motion_ != UINT32_MAX) {
+      ao_.OpDclOutput(dxbc::Dest::O(out_reg_vs_motion_));
+      ao_.OpDclOutput(dxbc::Dest::O(out_reg_vs_motion_ + 1));
+    }
     // Position output.
     ao_.OpDclOutputSIV(dxbc::Dest::O(out_reg_vs_position_), dxbc::Name::kPosition);
     // Clip and cull distance outputs.
@@ -3429,6 +3540,11 @@ void DxbcShaderTranslator::WriteShaderCode() {
           dxbc::Dest::V1D(interpolator_register_index));
       ++interpolator_register_index;
     }
+    if (in_reg_ps_motion_ != UINT32_MAX && MotionVectorTargetBit()) {
+      // Motion vector variant inputs (perspective-correct, divided per pixel).
+      ao_.OpDclInputPS(dxbc::InterpolationMode::kLinear, dxbc::Dest::V1D(in_reg_ps_motion_));
+      ao_.OpDclInputPS(dxbc::InterpolationMode::kLinear, dxbc::Dest::V1D(in_reg_ps_motion_ + 1));
+    }
     if (in_reg_ps_point_coordinates_ != UINT32_MAX) {
       // Point coordinates input.
       ao_.OpDclInputPS(dxbc::InterpolationMode::kLinear,
@@ -3470,10 +3586,11 @@ void DxbcShaderTranslator::WriteShaderCode() {
         // Sample coverage input.
         ao_.OpDclInput(dxbc::Dest::VCoverage());
       }
-      // Color output.
+      // Color output, and the motion vectors'.
       uint32_t color_targets_written = current_shader().writes_color_targets();
+      const uint32_t motion_target_bit = MotionVectorTargetBit();
       for (uint32_t i = 0; i < xenos::kMaxColorRenderTargets; ++i) {
-        if (color_targets_written & (uint32_t(1) << i)) {
+        if ((color_targets_written | motion_target_bit) & (uint32_t(1) << i)) {
           ao_.OpDclOutput(dxbc::Dest::O(i));
         }
       }
