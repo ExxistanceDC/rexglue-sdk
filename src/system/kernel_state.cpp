@@ -901,6 +901,8 @@ void KernelState::UnloadUserModule(const object_ref<UserModule>& module, bool ca
 
   if (!found_module) {
     REXSYS_ERROR("UnloadUserModule: module '{}' not found in user_modules_", module->path());
+  } else {
+    REXSYS_INFO("UnloadUserModule: unloaded '{}'", module->path());
   }
 }
 
@@ -933,6 +935,18 @@ std::optional<KernelState::RecompiledModuleInfo> KernelState::FindRecompiledModu
   for (const auto& info : recompiled_modules_) {
     if (info.guest_path == normalized)
       return info;
+  }
+  // A loaded module's path is the absolute one the file system resolved
+  // (\Device\Harddisk0\Partition1\X.xex), which normalizes to more than the registered
+  // guest path: match the file name. Unloading such a module used to find no recompiled module,
+  // leave its library registered, and make the next load of it fail as a duplicate (FM4
+  // unloads XMediaFacade after a career race and loads it again when quitting: dirty disc error).
+  const auto file_name = rex::string::utf8_find_name_from_guest_path(normalized);
+  for (const auto& info : recompiled_modules_) {
+    if (rex::string::utf8_equal_case(rex::string::utf8_find_name_from_guest_path(info.guest_path),
+                                     file_name)) {
+      return info;
+    }
   }
   return std::nullopt;
 }
