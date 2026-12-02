@@ -201,6 +201,11 @@ std::string GetFlagByName(std::string_view name);
 // Which source last wrote this flag. Returns Source::kDefault for unknown names.
 Source GetFlagSource(std::string_view name);
 
+// Moves whenever a flag's value may have changed through the registry (any source, a reset to
+// defaults, a flag registered or removed). A reader by name can keep its answer while this stays
+// the same. A write through REXCVAR_GET's reference is not seen.
+uint64_t ValueGeneration();
+
 // Invoke a registered command by name, passing the raw argument text.
 // Returns false if `name` is not registered or is not a FlagType::Command.
 bool InvokeCommand(std::string_view name, std::string_view args);

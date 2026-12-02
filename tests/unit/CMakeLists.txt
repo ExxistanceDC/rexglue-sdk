@@ -15,6 +15,7 @@ add_executable(unit_tests
     core/chrono_test.cpp
     core/wake_counter_test.cpp
     core/test_switches_test.cpp
+    ui/vulkan_present_mode_test.cpp
     ppc/import_function_test.cpp
     ppc/stack_test.cpp
     system/guest_path_test.cpp
@@ -37,6 +38,7 @@ target_include_directories(unit_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/include
     ${PROJECT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/thirdparty/renderdoc  # ui/vulkan_present_mode_test.cpp: rex/ui/vulkan headers
 )
 
 target_link_libraries(unit_tests PRIVATE

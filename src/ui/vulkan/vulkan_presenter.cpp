@@ -68,8 +68,22 @@ namespace vulkan {
 namespace {
 // The present vsync setting, shared with the D3D12 presenter: d3d12_present_vsync (defined there,
 // or by the host where D3D12 is not built), on unless set to false. Looked up by name, so this
-// presenter builds without the D3D12 one. A change makes the swapchain again (its present mode).
-bool PresentVsync() { return rex::cvar::GetFlagByName("d3d12_present_vsync") != "false"; }
+// presenter builds without the D3D12 one - and only when a flag may have changed
+// (rex::cvar::ValueGeneration), not at every paint. A change makes the swapchain again (its
+// present mode).
+bool PresentVsync() {
+  static std::atomic<uint64_t> seen_generation{UINT64_MAX};
+  static std::atomic<bool> vsync{true};
+  const uint64_t generation = rex::cvar::ValueGeneration();
+  if (seen_generation.load(std::memory_order_acquire) != generation) {
+    // The value before the generation: a change meanwhile moves the generation again and the
+    // next call reads once more.
+    vsync.store(rex::cvar::GetFlagByName("d3d12_present_vsync") != "false",
+                std::memory_order_relaxed);
+    seen_generation.store(generation, std::memory_order_release);
+  }
+  return vsync.load(std::memory_order_relaxed);
+}
 }  // namespace
 
 #if defined(REX_HAS_FIDELITYFX_RUNTIME) && REX_HAS_FIDELITYFX_RUNTIME
@@ -1200,6 +1214,49 @@ bool VulkanPresenter::RefreshGuestOutputImpl(
   return refresher_succeeded;
 }
 
+VkPresentModeKHR VulkanPresenter::ChoosePresentMode(bool vsync,
+                                                    const std::vector<VkPresentModeKHR>& offered) {
+  const auto offers = [&](VkPresentModeKHR mode) {
+    return std::find(offered.cbegin(), offered.cend(), mode) != offered.cend();
+  };
+  // Note: If the priorities here are changes, update the cvar descriptions.
+  if (vsync) {
+    // The present vsync setting on (PresentVsync, the default): never torn. MAILBOX where the
+    // surface offers it: a frame still waiting for a refresh is replaced by the newer one, as the
+    // D3D12 presenter's DXGI_PRESENT_RESTART drops it, so a present never waits for the display
+    // and never holds the queue the guest's GPU work is submitted to. The frame rate is the
+    // host's to pace (as on D3D12); the guest's timing is not touched. FIFO otherwise (every
+    // surface has it): with frames coming faster than the refresh its queue fills and a present
+    // waits.
+    if (REXCVAR_GET(vulkan_allow_present_mode_mailbox) && offers(VK_PRESENT_MODE_MAILBOX_KHR)) {
+      return VK_PRESENT_MODE_MAILBOX_KHR;
+    }
+    return VK_PRESENT_MODE_FIFO_KHR;
+  }
+  // Off. As presentation is usually controlled by the GPU command processor, it's better to use
+  // modes that allow as quick acquisition as possible to avoid interfering with GPU command
+  // processing, and also to allow tearing so variable refresh rate may be used where it's
+  // available.
+  if (REXCVAR_GET(vulkan_allow_present_mode_immediate) && offers(VK_PRESENT_MODE_IMMEDIATE_KHR)) {
+    // Allowing tearing to reduce latency, and possibly variable refresh rate
+    // (though on Windows with borderless fullscreen, GDI copying is used
+    // instead of independent flip, so it's not supported there).
+    return VK_PRESENT_MODE_IMMEDIATE_KHR;
+  }
+  if (REXCVAR_GET(vulkan_allow_present_mode_mailbox) && offers(VK_PRESENT_MODE_MAILBOX_KHR)) {
+    // Allowing dropping frames to reduce latency, but no tearing.
+    return VK_PRESENT_MODE_MAILBOX_KHR;
+  }
+  if (REXCVAR_GET(vulkan_allow_present_mode_fifo_relaxed) &&
+      offers(VK_PRESENT_MODE_FIFO_RELAXED_KHR)) {
+    // Limiting the frame rate, but lets too long frames cause tearing not to
+    // make the latency even worse.
+    return VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+  }
+  // Highest latency (but always guaranteed to be available).
+  return VK_PRESENT_MODE_FIFO_KHR;
+}
+
 VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
     const VulkanDevice* vulkan_device, VkSurfaceKHR surface, uint32_t width, uint32_t height,
     VkSwapchainKHR old_swapchain, uint32_t& present_queue_family_out, VkFormat& image_format_out,
@@ -1485,38 +1542,7 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
     swapchain_create_info.compositeAlpha =
         VkCompositeAlphaFlagBitsKHR(uint32_t(1) << composite_alpha_shift);
   }
-  // As presentation is usually controlled by the GPU command processor, it's
-  // better to use modes that allow as quick acquisition as possible to avoid
-  // interfering with GPU command processing, and also to allow tearing so
-  // variable refresh rate may be used where it's available.
-  // Note: If the priorities here are changes, update the cvar descriptions.
-  // With the present vsync setting on (PresentVsync, the default) FIFO: every frame shown from a
-  // refresh on, never torn - each guest frame is presented once, as it arrives, at any point of
-  // the scanout. Off: the order below (immediate first, tearing allowed).
-  if (vsync) {
-    swapchain_create_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
-  } else if (REXCVAR_GET(vulkan_allow_present_mode_immediate) &&
-      std::find(present_modes.cbegin(), present_modes.cend(), VK_PRESENT_MODE_IMMEDIATE_KHR) !=
-          present_modes.cend()) {
-    // Allowing tearing to reduce latency, and possibly variable refresh rate
-    // (though on Windows with borderless fullscreen, GDI copying is used
-    // instead of independent flip, so it's not supported there).
-    swapchain_create_info.presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
-  } else if (REXCVAR_GET(vulkan_allow_present_mode_mailbox) &&
-             std::find(present_modes.cbegin(), present_modes.cend(), VK_PRESENT_MODE_MAILBOX_KHR) !=
-                 present_modes.cend()) {
-    // Allowing dropping frames to reduce latency, but no tearing.
-    swapchain_create_info.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
-  } else if (REXCVAR_GET(vulkan_allow_present_mode_fifo_relaxed) &&
-             std::find(present_modes.cbegin(), present_modes.cend(),
-                       VK_PRESENT_MODE_FIFO_RELAXED_KHR) != present_modes.cend()) {
-    // Limiting the frame rate, but lets too long frames cause tearing not to
-    // make the latency even worse.
-    swapchain_create_info.presentMode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
-  } else {
-    // Highest latency (but always guaranteed to be available).
-    swapchain_create_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
-  }
+  swapchain_create_info.presentMode = ChoosePresentMode(vsync, present_modes);
   swapchain_create_info.clipped = VK_TRUE;
   swapchain_create_info.oldSwapchain = old_swapchain;
   VkSwapchainKHR swapchain;

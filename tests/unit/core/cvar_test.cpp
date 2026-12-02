@@ -650,6 +650,29 @@ TEST_CASE("cvar ResetAllToDefaults", "[cvar]") {
   CHECK(REXCVAR_GET(test_string_flag) == "default");
 }
 
+TEST_CASE("cvar ValueGeneration moves with every change through the registry", "[cvar]") {
+  rex::cvar::ResetAllToDefaults();
+  uint64_t seen = rex::cvar::ValueGeneration();
+  // Reading changes nothing.
+  CHECK(rex::cvar::GetFlagByName("test_bool_flag") == "false");
+  CHECK(rex::cvar::ValueGeneration() == seen);
+
+  // A value set by name, a reset to default, a reset of all.
+  CHECK(rex::cvar::SetFlagByName("test_bool_flag", "true"));
+  CHECK(rex::cvar::ValueGeneration() != seen);
+  seen = rex::cvar::ValueGeneration();
+  rex::cvar::ResetToDefault("test_bool_flag");
+  CHECK(rex::cvar::ValueGeneration() != seen);
+  seen = rex::cvar::ValueGeneration();
+  rex::cvar::ResetAllToDefaults();
+  CHECK(rex::cvar::ValueGeneration() != seen);
+
+  // A rejected value leaves it.
+  seen = rex::cvar::ValueGeneration();
+  CHECK_FALSE(rex::cvar::SetFlagByName("test_ranged_flag", "99"));
+  CHECK(rex::cvar::ValueGeneration() == seen);
+}
+
 TEST_CASE("cvar SerializeToTOML with category filter", "[cvar]") {
   rex::cvar::testing::ResetAllForTesting();
 

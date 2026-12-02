@@ -37,6 +37,13 @@ std::mutex g_mutex;
 // from runtime-loaded modules and drain pending values.
 std::atomic<bool> g_init_done = false;
 
+// ValueGeneration: moved after every value a setter took, every reset and every registration.
+std::atomic<uint64_t> g_value_generation{0};
+
+void NoteValueChange() {
+  g_value_generation.fetch_add(1, std::memory_order_release);
+}
+
 // Recursive: FlagRegistrar chain methods re-enter; change callbacks invoked
 // from SetFlagByName must not mutate the registry.
 std::recursive_mutex& GetRegistryMutex() {
@@ -90,6 +97,7 @@ bool ApplyFromSource(FlagEntry& entry, std::string_view value, Source source) {
     return false;
   }
   entry.source = source;
+  NoteValueChange();
   return true;
 }
 
@@ -235,6 +243,7 @@ std::optional<size_t> RegisterFlag(FlagEntry entry) {
   size_t pos = storage.size();
   index[entry.name] = pos;
   storage.push_back(std::move(entry));
+  NoteValueChange();
 
   // Late registration: replay pending values in ascending priority.
   if (g_init_done) {
@@ -276,6 +285,7 @@ void UnregisterFlag(std::string_view name) {
     }
   }
   GetCallbackStorage().erase(key);
+  NoteValueChange();
   auto& pending = GetPendingRestartStorage();
   pending.erase(std::remove(pending.begin(), pending.end(), key), pending.end());
 }
@@ -321,6 +331,7 @@ ApplyResult SetFlagFromSource(std::string_view name, std::string_view value, Sou
     return ApplyResult::kRejected;
   }
   entry.source = source;
+  NoteValueChange();
 
   if (entry.lifecycle == Lifecycle::kRequiresRestart) {
     MarkPendingRestart(name);
@@ -504,6 +515,7 @@ void ResetToDefault(std::string_view name) {
   auto& entry = GetRegistryStorage()[it->second];
   entry.setter(entry.default_value);
   entry.source = Source::kDefault;
+  NoteValueChange();
 }
 
 void ResetAllToDefaults() {
@@ -512,6 +524,11 @@ void ResetAllToDefaults() {
     entry.setter(entry.default_value);
     entry.source = Source::kDefault;
   }
+  NoteValueChange();
+}
+
+uint64_t ValueGeneration() {
+  return g_value_generation.load(std::memory_order_acquire);
 }
 
 bool HasNonDefaultValue(std::string_view name) {

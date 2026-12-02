@@ -137,6 +137,11 @@ class VulkanPresenter final : public Presenter {
 
   static Surface::TypeFlags GetSurfaceTypesSupportedByInstance(
       const VulkanInstance::Extensions& instance_extensions);
+
+  // The swapchain's present mode for the present vsync setting, from the modes the surface offers
+  // (none known: FIFO, which every surface has) and the vulkan_allow_present_mode_* settings.
+  static VkPresentModeKHR ChoosePresentMode(bool vsync,
+                                            const std::vector<VkPresentModeKHR>& offered);
   Surface::TypeFlags GetSupportedSurfaceTypes() const override;
 
   bool CaptureGuestOutput(RawImage& image_out) override;
