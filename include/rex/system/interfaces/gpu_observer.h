@@ -112,6 +112,10 @@ struct GpuSwapSource {
   // The shape the frame is shown at (only the ratio matters), e.g. wider than the guest video
   // mode for an anamorphic ultrawide frame; 0 = the guest video mode's.
   uint32_t display_width = 0, display_height = 0;
+  // Frame interpolation: an image between the last frame and this one (same size, format and
+  // mapping as `resource`, in the same kind of state), presented first; this frame follows with
+  // the next present, a display refresh later with vsync. Null: none.
+  void* interpolated = nullptr;
 };
 
 // Receives, in command-stream order, what a GPU plugin's command processor executes: for tools and

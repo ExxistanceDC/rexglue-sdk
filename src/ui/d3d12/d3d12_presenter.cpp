@@ -1169,12 +1169,14 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(bool execute_ui_drawe
   // per guest frame - with sync interval 1 that is more than the display takes, and the back
   // pressure on the direct queue, which the guest's rendering shares, dropped a race from 60 to
   // 35 fps while the achievement toast showed.
+  // An interpolated in-between frame was presented just before this one (KeepNextPresentQueued):
+  // no DXGI_PRESENT_RESTART, which would drop it while it waits for its refresh.
   const bool vsync = REXCVAR_GET(d3d12_present_vsync) && !execute_ui_drawers;
+  const bool keep_queued = TakeKeepNextPresentQueued();
   HRESULT present_result = paint_context_.swap_chain->Present(
       vsync ? 1 : 0,
-      DXGI_PRESENT_RESTART | (!vsync && paint_context_.swap_chain_allows_tearing
-                                  ? DXGI_PRESENT_ALLOW_TEARING
-                                  : 0));
+      (keep_queued ? 0 : DXGI_PRESENT_RESTART) |
+          (!vsync && paint_context_.swap_chain_allows_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0));
   // Even if presentation has failed, work might have been enqueued anyway
   // internally before the failure according to Jesse Natalie from the DirectX
   // Discord server.

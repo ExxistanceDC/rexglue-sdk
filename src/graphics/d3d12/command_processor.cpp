@@ -2011,271 +2011,282 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
     display_height = observer_source.display_height;
   }
 
-  presenter->RefreshGuestOutput(
-      guest_output_width, guest_output_height, display_width, display_height,
-      [this, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource, guest_output_width,
-       guest_output_height](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
-        const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
-        ID3D12Device* device = provider.GetDevice();
+  // Frame interpolation: an observer's in-between image (GpuSwapSource::interpolated) is
+  // refreshed and presented first, in a submission of its own within the frame; the frame's
+  // image follows with the next present, which keeps the first queued.
+  ID3D12Resource* const sources[] = {
+      from_observer ? static_cast<ID3D12Resource*>(observer_source.interpolated) : nullptr,
+      swap_texture_resource};
+  for (ID3D12Resource* source : sources) {
+    if (!source) continue;
+    const bool frame_end = source == swap_texture_resource;
+    presenter->RefreshGuestOutput(
+        guest_output_width, guest_output_height, display_width, display_height,
+        [this, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource = source,
+         guest_output_width, guest_output_height, frame_end](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
+          const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
+          ID3D12Device* device = provider.GetDevice();
 
-        SwapPostEffect swap_post_effect = GetActualSwapPostEffect();
-        bool use_fxaa = swap_post_effect == SwapPostEffect::kFxaa ||
-                        swap_post_effect == SwapPostEffect::kFxaaExtreme;
-        if (use_fxaa) {
-          // Make sure the texture of the correct size is available for FXAA.
-          if (fxaa_source_texture_) {
-            D3D12_RESOURCE_DESC fxaa_source_texture_desc = fxaa_source_texture_->GetDesc();
-            if (fxaa_source_texture_desc.Width != guest_output_width ||
-                fxaa_source_texture_desc.Height != guest_output_height) {
-              if (submission_completed_ < fxaa_source_texture_submission_) {
-                fxaa_source_texture_->AddRef();
-                resources_for_deletion_.emplace_back(fxaa_source_texture_submission_,
-                                                     fxaa_source_texture_.Get());
+          SwapPostEffect swap_post_effect = GetActualSwapPostEffect();
+          bool use_fxaa = swap_post_effect == SwapPostEffect::kFxaa ||
+                          swap_post_effect == SwapPostEffect::kFxaaExtreme;
+          if (use_fxaa) {
+            // Make sure the texture of the correct size is available for FXAA.
+            if (fxaa_source_texture_) {
+              D3D12_RESOURCE_DESC fxaa_source_texture_desc = fxaa_source_texture_->GetDesc();
+              if (fxaa_source_texture_desc.Width != guest_output_width ||
+                  fxaa_source_texture_desc.Height != guest_output_height) {
+                if (submission_completed_ < fxaa_source_texture_submission_) {
+                  fxaa_source_texture_->AddRef();
+                  resources_for_deletion_.emplace_back(fxaa_source_texture_submission_,
+                                                       fxaa_source_texture_.Get());
+                }
+                fxaa_source_texture_.Reset();
+                fxaa_source_texture_submission_ = 0;
               }
-              fxaa_source_texture_.Reset();
-              fxaa_source_texture_submission_ = 0;
+            }
+            if (!fxaa_source_texture_) {
+              D3D12_RESOURCE_DESC fxaa_source_texture_desc;
+              fxaa_source_texture_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+              fxaa_source_texture_desc.Alignment = 0;
+              fxaa_source_texture_desc.Width = guest_output_width;
+              fxaa_source_texture_desc.Height = guest_output_height;
+              fxaa_source_texture_desc.DepthOrArraySize = 1;
+              fxaa_source_texture_desc.MipLevels = 1;
+              fxaa_source_texture_desc.Format = kFxaaSourceTextureFormat;
+              fxaa_source_texture_desc.SampleDesc.Count = 1;
+              fxaa_source_texture_desc.SampleDesc.Quality = 0;
+              fxaa_source_texture_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+              fxaa_source_texture_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+              if (FAILED(device->CreateCommittedResource(
+                      &ui::d3d12::util::kHeapPropertiesDefault, provider.GetHeapFlagCreateNotZeroed(),
+                      &fxaa_source_texture_desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                      nullptr, IID_PPV_ARGS(&fxaa_source_texture_)))) {
+                REXGPU_ERROR("Failed to create the FXAA input texture");
+                swap_post_effect = SwapPostEffect::kNone;
+                use_fxaa = false;
+              }
             }
           }
-          if (!fxaa_source_texture_) {
-            D3D12_RESOURCE_DESC fxaa_source_texture_desc;
-            fxaa_source_texture_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            fxaa_source_texture_desc.Alignment = 0;
-            fxaa_source_texture_desc.Width = guest_output_width;
-            fxaa_source_texture_desc.Height = guest_output_height;
-            fxaa_source_texture_desc.DepthOrArraySize = 1;
-            fxaa_source_texture_desc.MipLevels = 1;
-            fxaa_source_texture_desc.Format = kFxaaSourceTextureFormat;
-            fxaa_source_texture_desc.SampleDesc.Count = 1;
-            fxaa_source_texture_desc.SampleDesc.Quality = 0;
-            fxaa_source_texture_desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
-            fxaa_source_texture_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-            if (FAILED(device->CreateCommittedResource(
-                    &ui::d3d12::util::kHeapPropertiesDefault, provider.GetHeapFlagCreateNotZeroed(),
-                    &fxaa_source_texture_desc, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                    nullptr, IID_PPV_ARGS(&fxaa_source_texture_)))) {
-              REXGPU_ERROR("Failed to create the FXAA input texture");
-              swap_post_effect = SwapPostEffect::kNone;
-              use_fxaa = false;
+
+          // This is according to D3D::InitializePresentationParameters from a
+          // game executable, which initializes the 256-entry table gamma ramp for
+          // 8_8_8_8 output and the PWL gamma ramp for 2_10_10_10.
+          // TODO(Triang3l): Choose between the table and PWL based on
+          // DC_LUTA_CONTROL, support both for all formats (and also different
+          // increments for PWL).
+          bool use_pwl_gamma_ramp =
+              frontbuffer_format == xenos::TextureFormat::k_2_10_10_10 ||
+              frontbuffer_format == xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16;
+
+          context.SetIs8bpc(!use_pwl_gamma_ramp && !use_fxaa);
+
+          // Upload the new gamma ramp, using the upload buffer for the current
+          // frame (will close the frame after this anyway, so can't write
+          // multiple times per frame).
+          if (!(use_pwl_gamma_ramp ? gamma_ramp_pwl_up_to_date_
+                                   : gamma_ramp_256_entry_table_up_to_date_)) {
+            uint32_t gamma_ramp_offset_bytes = use_pwl_gamma_ramp ? 256 * 4 : 0;
+            uint32_t gamma_ramp_upload_offset_bytes =
+                uint32_t(frame_current_ % kQueueFrames) * ((256 + 128 * 3) * 4) +
+                gamma_ramp_offset_bytes;
+            uint32_t gamma_ramp_size_bytes = (use_pwl_gamma_ramp ? 128 * 3 : 256) * 4;
+            if (std::endian::native != std::endian::little && use_pwl_gamma_ramp) {
+              // R16G16 is first R16, where the shader expects the base, and
+              // second G16, where the delta should be, but gamma_ramp_pwl_rgb()
+              // is an array of 32-bit DC_LUT_PWL_DATA registers - swap 16 bits in
+              // each 32.
+              auto gamma_ramp_pwl_upload_buffer = reinterpret_cast<reg::DC_LUT_PWL_DATA*>(
+                  gamma_ramp_upload_buffer_mapping_ + gamma_ramp_upload_offset_bytes);
+              const reg::DC_LUT_PWL_DATA* gamma_ramp_pwl = gamma_ramp_pwl_rgb();
+              for (size_t i = 0; i < 128 * 3; ++i) {
+                reg::DC_LUT_PWL_DATA& gamma_ramp_pwl_upload_buffer_entry =
+                    gamma_ramp_pwl_upload_buffer[i];
+                reg::DC_LUT_PWL_DATA gamma_ramp_pwl_entry = gamma_ramp_pwl[i];
+                gamma_ramp_pwl_upload_buffer_entry.base = gamma_ramp_pwl_entry.delta;
+                gamma_ramp_pwl_upload_buffer_entry.delta = gamma_ramp_pwl_entry.base;
+              }
+            } else {
+              std::memcpy(gamma_ramp_upload_buffer_mapping_ + gamma_ramp_upload_offset_bytes,
+                          use_pwl_gamma_ramp ? static_cast<const void*>(gamma_ramp_pwl_rgb())
+                                             : static_cast<const void*>(gamma_ramp_256_entry_table()),
+                          gamma_ramp_size_bytes);
             }
-          }
-        }
-
-        // This is according to D3D::InitializePresentationParameters from a
-        // game executable, which initializes the 256-entry table gamma ramp for
-        // 8_8_8_8 output and the PWL gamma ramp for 2_10_10_10.
-        // TODO(Triang3l): Choose between the table and PWL based on
-        // DC_LUTA_CONTROL, support both for all formats (and also different
-        // increments for PWL).
-        bool use_pwl_gamma_ramp =
-            frontbuffer_format == xenos::TextureFormat::k_2_10_10_10 ||
-            frontbuffer_format == xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16;
-
-        context.SetIs8bpc(!use_pwl_gamma_ramp && !use_fxaa);
-
-        // Upload the new gamma ramp, using the upload buffer for the current
-        // frame (will close the frame after this anyway, so can't write
-        // multiple times per frame).
-        if (!(use_pwl_gamma_ramp ? gamma_ramp_pwl_up_to_date_
-                                 : gamma_ramp_256_entry_table_up_to_date_)) {
-          uint32_t gamma_ramp_offset_bytes = use_pwl_gamma_ramp ? 256 * 4 : 0;
-          uint32_t gamma_ramp_upload_offset_bytes =
-              uint32_t(frame_current_ % kQueueFrames) * ((256 + 128 * 3) * 4) +
-              gamma_ramp_offset_bytes;
-          uint32_t gamma_ramp_size_bytes = (use_pwl_gamma_ramp ? 128 * 3 : 256) * 4;
-          if (std::endian::native != std::endian::little && use_pwl_gamma_ramp) {
-            // R16G16 is first R16, where the shader expects the base, and
-            // second G16, where the delta should be, but gamma_ramp_pwl_rgb()
-            // is an array of 32-bit DC_LUT_PWL_DATA registers - swap 16 bits in
-            // each 32.
-            auto gamma_ramp_pwl_upload_buffer = reinterpret_cast<reg::DC_LUT_PWL_DATA*>(
-                gamma_ramp_upload_buffer_mapping_ + gamma_ramp_upload_offset_bytes);
-            const reg::DC_LUT_PWL_DATA* gamma_ramp_pwl = gamma_ramp_pwl_rgb();
-            for (size_t i = 0; i < 128 * 3; ++i) {
-              reg::DC_LUT_PWL_DATA& gamma_ramp_pwl_upload_buffer_entry =
-                  gamma_ramp_pwl_upload_buffer[i];
-              reg::DC_LUT_PWL_DATA gamma_ramp_pwl_entry = gamma_ramp_pwl[i];
-              gamma_ramp_pwl_upload_buffer_entry.base = gamma_ramp_pwl_entry.delta;
-              gamma_ramp_pwl_upload_buffer_entry.delta = gamma_ramp_pwl_entry.base;
-            }
-          } else {
-            std::memcpy(gamma_ramp_upload_buffer_mapping_ + gamma_ramp_upload_offset_bytes,
-                        use_pwl_gamma_ramp ? static_cast<const void*>(gamma_ramp_pwl_rgb())
-                                           : static_cast<const void*>(gamma_ramp_256_entry_table()),
-                        gamma_ramp_size_bytes);
-          }
-          PushTransitionBarrier(gamma_ramp_buffer_.Get(), gamma_ramp_buffer_state_,
-                                D3D12_RESOURCE_STATE_COPY_DEST);
-          gamma_ramp_buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
-          SubmitBarriers();
-          deferred_command_list_.D3DCopyBufferRegion(
-              gamma_ramp_buffer_.Get(), gamma_ramp_offset_bytes, gamma_ramp_upload_buffer_.Get(),
-              gamma_ramp_upload_offset_bytes, gamma_ramp_size_bytes);
-          (use_pwl_gamma_ramp ? gamma_ramp_pwl_up_to_date_
-                              : gamma_ramp_256_entry_table_up_to_date_) = true;
-        }
-
-        // Destination, source, and if bindful, gamma ramp.
-        ui::d3d12::util::DescriptorCpuGpuHandlePair apply_gamma_descriptors[3];
-        ui::d3d12::util::DescriptorCpuGpuHandlePair apply_gamma_descriptor_gamma_ramp;
-        if (!RequestOneUseSingleViewDescriptors(bindless_resources_used_ ? 2 : 3,
-                                                apply_gamma_descriptors)) {
-          return false;
-        }
-        // Must not call anything that can change the descriptor heap from now
-        // on!
-        if (bindless_resources_used_) {
-          apply_gamma_descriptor_gamma_ramp = GetSystemBindlessViewHandlePair(
-              use_pwl_gamma_ramp ? SystemBindlessView::kGammaRampPWLSRV
-                                 : SystemBindlessView::kGammaRampTableSRV);
-        } else {
-          apply_gamma_descriptor_gamma_ramp = apply_gamma_descriptors[2];
-          WriteGammaRampSRV(use_pwl_gamma_ramp, apply_gamma_descriptor_gamma_ramp.first);
-        }
-
-        ID3D12Resource* guest_output_resource =
-            static_cast<ui::d3d12::D3D12Presenter::D3D12GuestOutputRefreshContext&>(context)
-                .resource_uav_capable();
-
-        if (use_fxaa) {
-          fxaa_source_texture_submission_ = submission_current_;
-        }
-
-        ID3D12Resource* apply_gamma_dest =
-            use_fxaa ? fxaa_source_texture_.Get() : guest_output_resource;
-        D3D12_RESOURCE_STATES apply_gamma_dest_initial_state =
-            use_fxaa ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-                     : ui::d3d12::D3D12Presenter::kGuestOutputInternalState;
-        static_cast<ui::d3d12::D3D12Presenter::D3D12GuestOutputRefreshContext&>(context)
-            .resource_uav_capable();
-        PushTransitionBarrier(apply_gamma_dest, apply_gamma_dest_initial_state,
-                              D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-        // From now on, even in case of failure, apply_gamma_dest must be
-        // transitioned back to apply_gamma_dest_initial_state!
-        D3D12_UNORDERED_ACCESS_VIEW_DESC apply_gamma_dest_uav_desc;
-        apply_gamma_dest_uav_desc.Format =
-            use_fxaa ? kFxaaSourceTextureFormat : ui::d3d12::D3D12Presenter::kGuestOutputFormat;
-        apply_gamma_dest_uav_desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-        apply_gamma_dest_uav_desc.Texture2D.MipSlice = 0;
-        apply_gamma_dest_uav_desc.Texture2D.PlaneSlice = 0;
-        device->CreateUnorderedAccessView(apply_gamma_dest, nullptr, &apply_gamma_dest_uav_desc,
-                                          apply_gamma_descriptors[0].first);
-
-        device->CreateShaderResourceView(swap_texture_resource, &swap_texture_srv_desc,
-                                         apply_gamma_descriptors[1].first);
-
-        PushTransitionBarrier(gamma_ramp_buffer_.Get(), gamma_ramp_buffer_state_,
-                              D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-        gamma_ramp_buffer_state_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-
-        deferred_command_list_.D3DSetComputeRootSignature(apply_gamma_root_signature_.Get());
-        ApplyGammaConstants apply_gamma_constants;
-        apply_gamma_constants.size[0] = guest_output_width;
-        apply_gamma_constants.size[1] = guest_output_height;
-        deferred_command_list_.D3DSetComputeRoot32BitConstants(
-            UINT(ApplyGammaRootParameter::kConstants),
-            sizeof(apply_gamma_constants) / sizeof(uint32_t), &apply_gamma_constants, 0);
-        deferred_command_list_.D3DSetComputeRootDescriptorTable(
-            UINT(ApplyGammaRootParameter::kDestination), apply_gamma_descriptors[0].second);
-        deferred_command_list_.D3DSetComputeRootDescriptorTable(
-            UINT(ApplyGammaRootParameter::kSource), apply_gamma_descriptors[1].second);
-        deferred_command_list_.D3DSetComputeRootDescriptorTable(
-            UINT(ApplyGammaRootParameter::kRamp), apply_gamma_descriptor_gamma_ramp.second);
-        ID3D12PipelineState* apply_gamma_pipeline;
-        if (use_pwl_gamma_ramp) {
-          apply_gamma_pipeline = use_fxaa ? apply_gamma_pwl_fxaa_luma_pipeline_.Get()
-                                          : apply_gamma_pwl_pipeline_.Get();
-        } else {
-          apply_gamma_pipeline = use_fxaa ? apply_gamma_table_fxaa_luma_pipeline_.Get()
-                                          : apply_gamma_table_pipeline_.Get();
-        }
-        SetExternalPipeline(apply_gamma_pipeline);
-        SubmitBarriers();
-        uint32_t group_count_x = (guest_output_width + 15) / 16;
-        uint32_t group_count_y = (guest_output_height + 7) / 8;
-        deferred_command_list_.D3DDispatch(group_count_x, group_count_y, 1);
-
-        // Apply FXAA.
-        if (use_fxaa) {
-          // Destination and source.
-          ui::d3d12::util::DescriptorCpuGpuHandlePair fxaa_descriptors[2];
-          if (!RequestOneUseSingleViewDescriptors(uint32_t(rex::countof(fxaa_descriptors)),
-                                                  fxaa_descriptors)) {
-            // Failed to obtain descriptors for FXAA - just copy after gamma
-            // ramp application without applying FXAA.
-            PushTransitionBarrier(apply_gamma_dest, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                  D3D12_RESOURCE_STATE_COPY_SOURCE);
-            PushTransitionBarrier(guest_output_resource,
-                                  ui::d3d12::D3D12Presenter::kGuestOutputInternalState,
+            PushTransitionBarrier(gamma_ramp_buffer_.Get(), gamma_ramp_buffer_state_,
                                   D3D12_RESOURCE_STATE_COPY_DEST);
+            gamma_ramp_buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
             SubmitBarriers();
-            deferred_command_list_.D3DCopyResource(guest_output_resource, apply_gamma_dest);
-            PushTransitionBarrier(apply_gamma_dest, D3D12_RESOURCE_STATE_COPY_SOURCE,
-                                  apply_gamma_dest_initial_state);
-            PushTransitionBarrier(guest_output_resource, D3D12_RESOURCE_STATE_COPY_DEST,
-                                  ui::d3d12::D3D12Presenter::kGuestOutputInternalState);
+            deferred_command_list_.D3DCopyBufferRegion(
+                gamma_ramp_buffer_.Get(), gamma_ramp_offset_bytes, gamma_ramp_upload_buffer_.Get(),
+                gamma_ramp_upload_offset_bytes, gamma_ramp_size_bytes);
+            (use_pwl_gamma_ramp ? gamma_ramp_pwl_up_to_date_
+                                : gamma_ramp_256_entry_table_up_to_date_) = true;
+          }
+
+          // Destination, source, and if bindful, gamma ramp.
+          ui::d3d12::util::DescriptorCpuGpuHandlePair apply_gamma_descriptors[3];
+          ui::d3d12::util::DescriptorCpuGpuHandlePair apply_gamma_descriptor_gamma_ramp;
+          if (!RequestOneUseSingleViewDescriptors(bindless_resources_used_ ? 2 : 3,
+                                                  apply_gamma_descriptors)) {
             return false;
+          }
+          // Must not call anything that can change the descriptor heap from now
+          // on!
+          if (bindless_resources_used_) {
+            apply_gamma_descriptor_gamma_ramp = GetSystemBindlessViewHandlePair(
+                use_pwl_gamma_ramp ? SystemBindlessView::kGammaRampPWLSRV
+                                   : SystemBindlessView::kGammaRampTableSRV);
+          } else {
+            apply_gamma_descriptor_gamma_ramp = apply_gamma_descriptors[2];
+            WriteGammaRampSRV(use_pwl_gamma_ramp, apply_gamma_descriptor_gamma_ramp.first);
+          }
+
+          ID3D12Resource* guest_output_resource =
+              static_cast<ui::d3d12::D3D12Presenter::D3D12GuestOutputRefreshContext&>(context)
+                  .resource_uav_capable();
+
+          if (use_fxaa) {
+            fxaa_source_texture_submission_ = submission_current_;
+          }
+
+          ID3D12Resource* apply_gamma_dest =
+              use_fxaa ? fxaa_source_texture_.Get() : guest_output_resource;
+          D3D12_RESOURCE_STATES apply_gamma_dest_initial_state =
+              use_fxaa ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                       : ui::d3d12::D3D12Presenter::kGuestOutputInternalState;
+          static_cast<ui::d3d12::D3D12Presenter::D3D12GuestOutputRefreshContext&>(context)
+              .resource_uav_capable();
+          PushTransitionBarrier(apply_gamma_dest, apply_gamma_dest_initial_state,
+                                D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+          // From now on, even in case of failure, apply_gamma_dest must be
+          // transitioned back to apply_gamma_dest_initial_state!
+          D3D12_UNORDERED_ACCESS_VIEW_DESC apply_gamma_dest_uav_desc;
+          apply_gamma_dest_uav_desc.Format =
+              use_fxaa ? kFxaaSourceTextureFormat : ui::d3d12::D3D12Presenter::kGuestOutputFormat;
+          apply_gamma_dest_uav_desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+          apply_gamma_dest_uav_desc.Texture2D.MipSlice = 0;
+          apply_gamma_dest_uav_desc.Texture2D.PlaneSlice = 0;
+          device->CreateUnorderedAccessView(apply_gamma_dest, nullptr, &apply_gamma_dest_uav_desc,
+                                            apply_gamma_descriptors[0].first);
+
+          device->CreateShaderResourceView(swap_texture_resource, &swap_texture_srv_desc,
+                                           apply_gamma_descriptors[1].first);
+
+          PushTransitionBarrier(gamma_ramp_buffer_.Get(), gamma_ramp_buffer_state_,
+                                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+          gamma_ramp_buffer_state_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+          deferred_command_list_.D3DSetComputeRootSignature(apply_gamma_root_signature_.Get());
+          ApplyGammaConstants apply_gamma_constants;
+          apply_gamma_constants.size[0] = guest_output_width;
+          apply_gamma_constants.size[1] = guest_output_height;
+          deferred_command_list_.D3DSetComputeRoot32BitConstants(
+              UINT(ApplyGammaRootParameter::kConstants),
+              sizeof(apply_gamma_constants) / sizeof(uint32_t), &apply_gamma_constants, 0);
+          deferred_command_list_.D3DSetComputeRootDescriptorTable(
+              UINT(ApplyGammaRootParameter::kDestination), apply_gamma_descriptors[0].second);
+          deferred_command_list_.D3DSetComputeRootDescriptorTable(
+              UINT(ApplyGammaRootParameter::kSource), apply_gamma_descriptors[1].second);
+          deferred_command_list_.D3DSetComputeRootDescriptorTable(
+              UINT(ApplyGammaRootParameter::kRamp), apply_gamma_descriptor_gamma_ramp.second);
+          ID3D12PipelineState* apply_gamma_pipeline;
+          if (use_pwl_gamma_ramp) {
+            apply_gamma_pipeline = use_fxaa ? apply_gamma_pwl_fxaa_luma_pipeline_.Get()
+                                            : apply_gamma_pwl_pipeline_.Get();
+          } else {
+            apply_gamma_pipeline = use_fxaa ? apply_gamma_table_fxaa_luma_pipeline_.Get()
+                                            : apply_gamma_table_pipeline_.Get();
+          }
+          SetExternalPipeline(apply_gamma_pipeline);
+          SubmitBarriers();
+          uint32_t group_count_x = (guest_output_width + 15) / 16;
+          uint32_t group_count_y = (guest_output_height + 7) / 8;
+          deferred_command_list_.D3DDispatch(group_count_x, group_count_y, 1);
+
+          // Apply FXAA.
+          if (use_fxaa) {
+            // Destination and source.
+            ui::d3d12::util::DescriptorCpuGpuHandlePair fxaa_descriptors[2];
+            if (!RequestOneUseSingleViewDescriptors(uint32_t(rex::countof(fxaa_descriptors)),
+                                                    fxaa_descriptors)) {
+              // Failed to obtain descriptors for FXAA - just copy after gamma
+              // ramp application without applying FXAA.
+              PushTransitionBarrier(apply_gamma_dest, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                    D3D12_RESOURCE_STATE_COPY_SOURCE);
+              PushTransitionBarrier(guest_output_resource,
+                                    ui::d3d12::D3D12Presenter::kGuestOutputInternalState,
+                                    D3D12_RESOURCE_STATE_COPY_DEST);
+              SubmitBarriers();
+              deferred_command_list_.D3DCopyResource(guest_output_resource, apply_gamma_dest);
+              PushTransitionBarrier(apply_gamma_dest, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                    apply_gamma_dest_initial_state);
+              PushTransitionBarrier(guest_output_resource, D3D12_RESOURCE_STATE_COPY_DEST,
+                                    ui::d3d12::D3D12Presenter::kGuestOutputInternalState);
+              return false;
+            } else {
+              assert_true(apply_gamma_dest_initial_state ==
+                          D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+              PushTransitionBarrier(apply_gamma_dest, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                    apply_gamma_dest_initial_state);
+              PushTransitionBarrier(guest_output_resource,
+                                    ui::d3d12::D3D12Presenter::kGuestOutputInternalState,
+                                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+              // From now on, even in case of failure, guest_output_resource must
+              // be transitioned back to kGuestOutputInternalState!
+              deferred_command_list_.D3DSetComputeRootSignature(fxaa_root_signature_.Get());
+              FxaaConstants fxaa_constants;
+              fxaa_constants.size[0] = guest_output_width;
+              fxaa_constants.size[1] = guest_output_height;
+              fxaa_constants.size_inv[0] = 1.0f / float(fxaa_constants.size[0]);
+              fxaa_constants.size_inv[1] = 1.0f / float(fxaa_constants.size[1]);
+              deferred_command_list_.D3DSetComputeRoot32BitConstants(
+                  UINT(FxaaRootParameter::kConstants), sizeof(fxaa_constants) / sizeof(uint32_t),
+                  &fxaa_constants, 0);
+              D3D12_UNORDERED_ACCESS_VIEW_DESC fxaa_dest_uav_desc;
+              fxaa_dest_uav_desc.Format = ui::d3d12::D3D12Presenter::kGuestOutputFormat;
+              fxaa_dest_uav_desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+              fxaa_dest_uav_desc.Texture2D.MipSlice = 0;
+              fxaa_dest_uav_desc.Texture2D.PlaneSlice = 0;
+              device->CreateUnorderedAccessView(guest_output_resource, nullptr, &fxaa_dest_uav_desc,
+                                                fxaa_descriptors[0].first);
+              deferred_command_list_.D3DSetComputeRootDescriptorTable(
+                  UINT(FxaaRootParameter::kDestination), fxaa_descriptors[0].second);
+              D3D12_SHADER_RESOURCE_VIEW_DESC fxaa_source_srv_desc;
+              fxaa_source_srv_desc.Format = kFxaaSourceTextureFormat;
+              fxaa_source_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+              fxaa_source_srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+              fxaa_source_srv_desc.Texture2D.MostDetailedMip = 0;
+              fxaa_source_srv_desc.Texture2D.MipLevels = 1;
+              fxaa_source_srv_desc.Texture2D.PlaneSlice = 0;
+              fxaa_source_srv_desc.Texture2D.ResourceMinLODClamp = 0.0f;
+              device->CreateShaderResourceView(fxaa_source_texture_.Get(), &fxaa_source_srv_desc,
+                                               fxaa_descriptors[1].first);
+              deferred_command_list_.D3DSetComputeRootDescriptorTable(
+                  UINT(FxaaRootParameter::kSource), fxaa_descriptors[1].second);
+              SetExternalPipeline(swap_post_effect == SwapPostEffect::kFxaaExtreme
+                                      ? fxaa_extreme_pipeline_.Get()
+                                      : fxaa_pipeline_.Get());
+              SubmitBarriers();
+              deferred_command_list_.D3DDispatch(group_count_x, group_count_y, 1);
+              PushTransitionBarrier(guest_output_resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                    ui::d3d12::D3D12Presenter::kGuestOutputInternalState);
+            }
           } else {
             assert_true(apply_gamma_dest_initial_state ==
-                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+                        ui::d3d12::D3D12Presenter::kGuestOutputInternalState);
             PushTransitionBarrier(apply_gamma_dest, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                                   apply_gamma_dest_initial_state);
-            PushTransitionBarrier(guest_output_resource,
-                                  ui::d3d12::D3D12Presenter::kGuestOutputInternalState,
-                                  D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-            // From now on, even in case of failure, guest_output_resource must
-            // be transitioned back to kGuestOutputInternalState!
-            deferred_command_list_.D3DSetComputeRootSignature(fxaa_root_signature_.Get());
-            FxaaConstants fxaa_constants;
-            fxaa_constants.size[0] = guest_output_width;
-            fxaa_constants.size[1] = guest_output_height;
-            fxaa_constants.size_inv[0] = 1.0f / float(fxaa_constants.size[0]);
-            fxaa_constants.size_inv[1] = 1.0f / float(fxaa_constants.size[1]);
-            deferred_command_list_.D3DSetComputeRoot32BitConstants(
-                UINT(FxaaRootParameter::kConstants), sizeof(fxaa_constants) / sizeof(uint32_t),
-                &fxaa_constants, 0);
-            D3D12_UNORDERED_ACCESS_VIEW_DESC fxaa_dest_uav_desc;
-            fxaa_dest_uav_desc.Format = ui::d3d12::D3D12Presenter::kGuestOutputFormat;
-            fxaa_dest_uav_desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-            fxaa_dest_uav_desc.Texture2D.MipSlice = 0;
-            fxaa_dest_uav_desc.Texture2D.PlaneSlice = 0;
-            device->CreateUnorderedAccessView(guest_output_resource, nullptr, &fxaa_dest_uav_desc,
-                                              fxaa_descriptors[0].first);
-            deferred_command_list_.D3DSetComputeRootDescriptorTable(
-                UINT(FxaaRootParameter::kDestination), fxaa_descriptors[0].second);
-            D3D12_SHADER_RESOURCE_VIEW_DESC fxaa_source_srv_desc;
-            fxaa_source_srv_desc.Format = kFxaaSourceTextureFormat;
-            fxaa_source_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-            fxaa_source_srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            fxaa_source_srv_desc.Texture2D.MostDetailedMip = 0;
-            fxaa_source_srv_desc.Texture2D.MipLevels = 1;
-            fxaa_source_srv_desc.Texture2D.PlaneSlice = 0;
-            fxaa_source_srv_desc.Texture2D.ResourceMinLODClamp = 0.0f;
-            device->CreateShaderResourceView(fxaa_source_texture_.Get(), &fxaa_source_srv_desc,
-                                             fxaa_descriptors[1].first);
-            deferred_command_list_.D3DSetComputeRootDescriptorTable(
-                UINT(FxaaRootParameter::kSource), fxaa_descriptors[1].second);
-            SetExternalPipeline(swap_post_effect == SwapPostEffect::kFxaaExtreme
-                                    ? fxaa_extreme_pipeline_.Get()
-                                    : fxaa_pipeline_.Get());
-            SubmitBarriers();
-            deferred_command_list_.D3DDispatch(group_count_x, group_count_y, 1);
-            PushTransitionBarrier(guest_output_resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                  ui::d3d12::D3D12Presenter::kGuestOutputInternalState);
           }
-        } else {
-          assert_true(apply_gamma_dest_initial_state ==
-                      ui::d3d12::D3D12Presenter::kGuestOutputInternalState);
-          PushTransitionBarrier(apply_gamma_dest, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                                apply_gamma_dest_initial_state);
-        }
 
-        // Need to submit all the commands before giving the image back to the
-        // presenter so it can submit its own commands for displaying it to the
-        // queue.
-        SubmitBarriers();
-        EndSubmission(true);
-        return true;
-      });
+          // Need to submit all the commands before giving the image back to the
+          // presenter so it can submit its own commands for displaying it to the
+          // queue.
+          SubmitBarriers();
+          EndSubmission(frame_end);
+          return true;
+        });
+    if (!frame_end && BeginSubmission(true)) presenter->KeepNextPresentQueued();
+  }
 
   // End the frame even if did not present for any reason (the image refresher
   // was not called), to prevent leaking per-frame resources.

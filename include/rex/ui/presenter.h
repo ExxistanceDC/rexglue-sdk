@@ -385,7 +385,17 @@ class Presenter {
   static constexpr size_t kPresentTimeHistory = 1024;
   void PresentTimesAfter(uint64_t after, std::vector<int64_t>* out) const;
 
+  // The next present keeps the presents still queued for the display instead of dropping them
+  // (frame interpolation: an in-between image was presented just before it, and both are shown, a
+  // refresh apart with vsync). Normally a present drops a frame still waiting, which keeps the
+  // latency at one frame when the guest output thread runs ahead. Any thread.
+  void KeepNextPresentQueued() { keep_next_present_queued_.store(true, std::memory_order_relaxed); }
+
  protected:
+  // Whether the present now made keeps the queued ones (KeepNextPresentQueued); clears the request.
+  bool TakeKeepNextPresentQueued() {
+    return keep_next_present_queued_.exchange(false, std::memory_order_relaxed);
+  }
   enum class PaintResult {
     kPresented,
     kPresentedSuboptimal,
@@ -946,6 +956,7 @@ class Presenter {
 
   // Successful presents (PaintAndPresent), see present_count().
   std::atomic<uint64_t> present_count_{0};
+  std::atomic<bool> keep_next_present_queued_{false};
   // Their times: present n at [n % kPresentTimeHistory] (PresentTimesAfter).
   mutable std::mutex present_times_mutex_;
   std::array<int64_t, kPresentTimeHistory> present_times_{};
