@@ -27,6 +27,7 @@ add_executable(unit_tests
     input/input_assignment_test.cpp
     input/dualsense_test.cpp
     audio/sdl_audio_driver_test.cpp
+    audio/endpoint_watch_test.cpp
     audio/xma_loop_test.cpp
     codegen/codegen_writer_test.cpp
     codegen/output_partition_test.cpp

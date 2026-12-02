@@ -34,6 +34,10 @@ enum class TestSwitch : uint32_t {
   // XmaContext: count stream starts, ends and error-4 stays and log the totals every 10 s; the
   // decoder's output is unchanged.
   kXmaStreamStats,
+  // SDLAudioDriver: the number of seconds after the start at which SDL marks every audio device
+  // lost while the system keeps them, as its WASAPI backend does after a device error (the endpoint
+  // watcher must find the endpoint again); once a run.
+  kAudioEndpointLoss,
   // CommandProcessor: per draw, the register file's 64-byte lines written and changed since the
   // previous draw, into the file the switch names (graphics/register_line_stats.h); read-only.
   kRegisterLines,

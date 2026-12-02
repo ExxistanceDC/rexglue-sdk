@@ -12,19 +12,21 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <mutex>
 #include <queue>
 #include <stack>
 #include <thread>
 
 #include <rex/audio/audio_driver.h>
+#include <rex/audio/sdl/endpoint_watch.h>
 #include <rex/thread.h>
 
 #include <SDL3/SDL.h>
 
 namespace rex::audio::sdl {
 
-class SDLAudioDriver : public AudioDriver {
+class SDLAudioDriver : public AudioDriver, protected EndpointWatch::Port {
  public:
   SDLAudioDriver(memory::Memory* memory, rex::thread::Semaphore* semaphore);
   ~SDLAudioDriver() override;
@@ -37,21 +39,34 @@ class SDLAudioDriver : public AudioDriver {
   static void SDLCallback(void* userdata, SDL_AudioStream* stream, int additional_amount,
                           int total_amount);
 
-  // Opens the default playback endpoint into sdl_stream_ and starts it. False (nothing left
-  // open) when there is no endpoint or it cannot be opened; `quiet` keeps a retry out of the log.
-  bool OpenEndpoint(bool quiet);
+  // Opens the default playback endpoint into sdl_stream_ and starts it. Anything but kOpened
+  // leaves nothing open: kFailed when there is no endpoint or it cannot be opened, kUnlisted when
+  // SDL put it on an endpoint missing from its live list (see EndpointWatch). `quiet` keeps a
+  // retry out of the log.
+  EndpointWatch::OpenResult OpenEndpoint(bool quiet);
   void CloseEndpoint();
-  // The SDL device id of the physical endpoint sdl_stream_ plays on, 0 when unknown.
+  // The SDL device id of the physical endpoint sdl_stream_ plays on, 0 when it is not in SDL's
+  // live list.
   SDL_AudioDeviceID FindStreamEndpoint() const;
   // Whether `endpoint` is among SDL's live (not disconnected) playback endpoints.
   static bool EndpointLive(SDL_AudioDeviceID endpoint);
   int CountEndpoints();
-  // Watches the endpoint: with none open it plays the queued frames to nowhere at the
-  // endpoint's pace, so the title's audio clock keeps running, and opens one when it appears;
-  // with one open it notices the endpoint going away (a Remote Desktop session disconnecting).
+  // Watches the endpoint (EndpointWatch): with none open it plays the queued frames to nowhere at
+  // the endpoint's pace, so the title's audio clock keeps running, and opens one when it appears;
+  // with one open it notices the endpoint going away (a Remote Desktop session disconnecting) or
+  // no longer asking for audio.
   void EndpointThreadMain();
   // Takes one queued frame as an endpoint would and frees its semaphore count.
   void ConsumeFrameSilently();
+
+  // EndpointWatch::Port, on the endpoint thread.
+  EndpointWatch::OpenResult WatchOpen() override;
+  void WatchClose() override;
+  bool WatchListed() override;
+  bool WatchPulled() override;
+  int WatchCountEndpoints() override;
+  void WatchRebuild() override;
+  void WatchNote(EndpointWatch::Event event, EndpointWatch::Clock::duration hold) override;
 
   rex::thread::Semaphore* semaphore_ = nullptr;
 
@@ -60,6 +75,10 @@ class SDLAudioDriver : public AudioDriver {
   uint8_t sdl_device_channels_ = 0;
   // Owned by the endpoint thread once it runs; Shutdown joins it before touching sdl_stream_.
   SDL_AudioDeviceID stream_endpoint_ = 0;
+  EndpointWatch watch_;
+  // SDLCallback's calls, and the count the watcher last saw.
+  std::atomic<uint32_t> stream_pulls_{0};
+  uint32_t stream_pulls_seen_ = 0;
   std::thread endpoint_thread_;
   std::atomic<bool> endpoint_thread_stop_{false};
 
