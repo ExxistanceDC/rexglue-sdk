@@ -356,6 +356,8 @@ bool GraphicsSystem::AddObserver(system::IGpuObserver* observer) {
     REXGPU_ERROR("GraphicsSystem::AddObserver: at most {} observers", kMaxObservers);
     return false;
   }
+  // Before the observer can see a draw: its draws carry the lines written since the one before.
+  if (observer->WantsWrittenRegisterLines()) register_line_stats::EnableForObservers();
   observers_[count].store(observer, std::memory_order_relaxed);
   observer_count_.store(count + 1, std::memory_order_release);
   return true;

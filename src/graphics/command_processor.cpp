@@ -130,10 +130,13 @@ ReadbackResolveMode ParseReadbackResolveMode(std::string_view value) {
 
 namespace register_line_stats {
 
-bool g_on = false;
+std::atomic<bool> g_on{false};
 uint64_t g_written[kWords] = {};
+std::atomic<uint64_t> g_written_cpu[kWords] = {};
 
 namespace {
+
+std::atomic<bool> g_for_observers{false};
 
 // One record a frame in the file: kMagic, the frame (swaps so far), its draws, the lines found
 // changed without a note (the whole-file checks), then per draw: lines written, lines whose values
@@ -179,21 +182,33 @@ void Start() {
     return;
   }
   g_shadow.assign(RegisterFile::kRegisterCount, 0);
-  g_on = true;
+  g_on.store(true, std::memory_order_relaxed);
   REXGPU_INFO("register line statistics (test switch): per draw into {}", value);
 }
 
-void OnDraw(const uint32_t* registers) {
-  if (!g_on) return;
+void EnableForObservers() {
+  if (g_for_observers.exchange(true)) return;
+  g_on.store(true, std::memory_order_relaxed);
+  REXGPU_INFO("register lines: the lines written between draws go to the observers");
+}
+
+bool ForObservers() { return g_for_observers.load(std::memory_order_relaxed); }
+
+bool TakeWritten(uint64_t written[kWords]) {
+  if (!g_on.load(std::memory_order_relaxed)) return false;
+  for (uint32_t w = 0; w < kWords; ++w) {
+    written[w] = g_written[w] | g_written_cpu[w].exchange(0, std::memory_order_relaxed);
+    g_written[w] = 0;
+  }
+  return true;
+}
+
+void OnDraw(const uint32_t* registers, const uint64_t* written) {
+  if (!g_file || !written) return;
   if (!g_primed) {
     std::memcpy(g_shadow.data(), registers, RegisterFile::kRegisterCount * sizeof(uint32_t));
-    std::memset(g_written, 0, sizeof(g_written));
     g_primed = true;
     return;
-  }
-  uint64_t written[kWords];
-  for (uint32_t w = 0; w < kWords; ++w) {
-    written[w] = std::atomic_ref<uint64_t>(g_written[w]).exchange(0, std::memory_order_relaxed);
   }
   uint32_t written_lines = 0, changed = 0, changed_window = 0;
   for (uint32_t w = 0; w < kWords; ++w) {
@@ -227,7 +242,7 @@ void OnDraw(const uint32_t* registers) {
 }
 
 void OnSwap() {
-  if (!g_on) return;
+  if (!g_file) return;
   ++g_frames;
   const uint32_t header[4] = {kMagic, uint32_t(g_frames), uint32_t(g_frame.size()), g_frame_unnoted};
   std::fwrite(header, sizeof(header), 1, g_file);
@@ -1934,7 +1949,14 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
       register_writes_at_draw_ = register_writes_;
       cpu_register_writes_at_draw_ = cpu_register_writes;
       CollectObserverMemoryRanges(info);
-      register_line_stats::OnDraw(register_file_->values);
+      uint64_t written_lines[register_line_stats::kWords];
+      if (register_line_stats::TakeWritten(written_lines)) {
+        register_line_stats::OnDraw(register_file_->values, written_lines);
+        if (register_line_stats::ForObservers()) {
+          info.written_register_lines = written_lines;
+          info.written_register_line_count = register_line_stats::kLines;
+        }
+      }
       NotifyObservers([&](system::IGpuObserver& o) { o.OnDraw(info); });
       observer_rendered = ObserverRendersDraws();
     }

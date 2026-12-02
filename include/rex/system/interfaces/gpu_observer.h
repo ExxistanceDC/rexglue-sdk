@@ -88,6 +88,15 @@ struct GpuDrawInfo {
   // PA_SC_VIZ_QUERY enables a query and kills the draw's pixels after the hierarchical Z test:
   // the draw only feeds the query. The backends do not execute it.
   bool viz_query_test = false;
+
+  // The register file's lines (16 registers each: line n holds registers 16n to 16n + 15) written
+  // since the previous draw the observers saw - by a packet, by the command processor itself or by
+  // the CPU - one bit a line (line n: bit n % 64 of word n / 64), written_register_line_count lines.
+  // A bit means written, not changed. Set only while an observer asked for them
+  // (IGpuObserver::WantsWrittenRegisterLines), else null; writes are noted from the time the first
+  // such observer was added. A CPU write landing during the draw may be noted with the next one.
+  const uint64_t* written_register_lines = nullptr;
+  uint32_t written_register_line_count = 0;
 };
 
 // A frame being presented (VdSwap). Pointers are valid only for the duration of the call.
@@ -215,6 +224,11 @@ class IGpuObserver {
   // command processor's thread, once per wait, before it sleeps.
   enum class WaitReason : uint32_t { kWaitRegMem = 0, kRingEmpty = 1 };
   virtual void OnCommandProcessorWait(WaitReason reason) { (void)reason; }
+
+  // Asked once, when the observer is added: whether its draws need
+  // GpuDrawInfo::written_register_lines. The command processor then notes every register write
+  // (a few instructions a write) for as long as it runs.
+  virtual bool WantsWrittenRegisterLines() { return false; }
 };
 
 }  // namespace rex::system
