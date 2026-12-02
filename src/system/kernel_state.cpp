@@ -709,14 +709,21 @@ object_ref<UserModule> KernelState::LoadUserModule(const std::string_view raw_na
   // can't hold the global lock across LoadFromFile or DllMain ATTACH.
   {
     auto global_lock = global_critical_region_.Acquire();
-    // A module already loaded under another spelling of the path (device prefix, case) is the
-    // same module (XexLoadImage returns it again); a raw comparison let such a second load reach
-    // the recompiled-library check below, which refused it (FM4 reloads XMediaFacade by another
-    // path after "Quit race" and showed the dirty disc error).
-    const std::string normalized_path = NormalizeGuestPath(path);
+    // A module already loaded is returned again (as XexLoadImage does) also when the requested
+    // path is spelled or resolved differently: modules keep the absolute path the file system
+    // resolved at load time, and a later "game:\X.xex" may resolve elsewhere, while recompiled
+    // libraries are keyed by the file name - such a second load reached the library check below
+    // and was refused (FM4 reloads XMediaFacade after quitting a career race: dirty disc error).
     for (auto& existing_module : user_modules_) {
-      if (existing_module->path() == path ||
-          NormalizeGuestPath(existing_module->path()) == normalized_path) {
+      if (existing_module->path() == path) {
+        return existing_module;
+      }
+    }
+    for (auto& existing_module : user_modules_) {
+      if (rex::string::utf8_equal_case(
+              rex::string::utf8_find_name_from_guest_path(existing_module->path()), name)) {
+        REXSYS_INFO("LoadUserModule: '{}' is the loaded module '{}'", path,
+                    existing_module->path());
         return existing_module;
       }
     }
@@ -819,6 +826,7 @@ object_ref<UserModule> KernelState::LoadUserModule(const std::string_view raw_na
     auto global_lock = global_critical_region_.Acquire();
     user_modules_.push_back(module);
   }
+  REXSYS_INFO("LoadUserModule: loaded '{}' as '{}'", path, module->path());
 
   if (module->is_dll_module() && module->entry_point() && call_entry) {
     if (!XThread::IsInThread()) {
