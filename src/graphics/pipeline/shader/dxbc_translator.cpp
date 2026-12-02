@@ -1444,13 +1444,13 @@ dxbc::Src DxbcShaderTranslator::LoadOperand(const InstructionOperand& operand,
       }
       src = dxbc::Src::CB(cbuffer_index_float_constants_,
                           uint32_t(CbufferRegister::kFloatConstants), index);
-      // The eye shift (set_eye_lanes) added to the eye position's lanes of this register.
+      // The eye shift (set_eye_lanes) added to the eye position's lanes of this register, and the
+      // shifts of set_shift_lanes to theirs.
       if (clip_correction_ &&
           operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute) {
-        const EyeLanes& lanes = is_pixel_shader() ? eye_lanes_pixel_ : eye_lanes_vertex_;
         uint32_t temp = UINT32_MAX;
-        for (uint32_t i = 0; i < 3; ++i) {
-          if (lanes.constant[i] != operand.storage_index) continue;
+        // Adds kClipCorrection dword `shift_lane` to `component` of the register's value.
+        auto add_lane = [&](uint32_t component, uint32_t shift_lane) {
           if (temp == UINT32_MAX) {
             if (cbuffer_index_clip_correction_ == kBindingIndexUnallocated) {
               cbuffer_index_clip_correction_ = cbuffer_count_++;
@@ -1460,14 +1460,22 @@ dxbc::Src DxbcShaderTranslator::LoadOperand(const InstructionOperand& operand,
             a_.OpMov(dxbc::Dest::R(temp), src);
             src = dxbc::Src::R(temp);
           }
-          // Vertex: [4].yzw; pixel: [5].xyz.
-          const uint32_t shift_lane = is_pixel_shader() ? 5 * 4 + i : 4 * 4 + 1 + i;
-          const uint32_t component = lanes.component[i] & 3;
+          component &= 3;
           a_.OpAdd(dxbc::Dest::R(temp, UINT32_C(1) << component),
                    dxbc::Src::R(temp).Select(component),
                    dxbc::Src::CB(cbuffer_index_clip_correction_,
                                  uint32_t(CbufferRegister::kClipCorrection), shift_lane >> 2)
                        .Select(shift_lane & 3));
+        };
+        const EyeLanes& lanes = is_pixel_shader() ? eye_lanes_pixel_ : eye_lanes_vertex_;
+        for (uint32_t i = 0; i < 3; ++i) {
+          if (lanes.constant[i] != operand.storage_index) continue;
+          // Vertex: [4].yzw; pixel: [5].xyz.
+          add_lane(lanes.component[i], is_pixel_shader() ? 5 * 4 + i : 4 * 4 + 1 + i);
+        }
+        for (uint32_t i = 0; i < 4 && !is_pixel_shader(); ++i) {
+          if (shift_lanes_vertex_.constant[i] != operand.storage_index) continue;
+          add_lane(shift_lanes_vertex_.component[i], 11 * 4 + i);  // [11].xyzw
         }
       }
     } break;
@@ -2034,9 +2042,9 @@ const DxbcShaderTranslator::ShaderRdefType
         // kFloat4Array6
         {nullptr, dxbc::RdefVariableClass::kVector, dxbc::RdefVariableType::kFloat, 1, 4, 6,
          ShaderRdefTypeIndex::kFloat4},
-        // kFloat4Array11
-        {nullptr, dxbc::RdefVariableClass::kVector, dxbc::RdefVariableType::kFloat, 1, 4, 11,
-         ShaderRdefTypeIndex::kFloat4},
+        // kFloat4ArrayClipCorrection
+        {nullptr, dxbc::RdefVariableClass::kVector, dxbc::RdefVariableType::kFloat, 1, 4,
+         kClipCorrectionRows, ShaderRdefTypeIndex::kFloat4},
         // kFloat4ConstantArray - float constants - size written dynamically.
         {nullptr, dxbc::RdefVariableClass::kVector, dxbc::RdefVariableType::kFloat, 1, 4, 0,
          ShaderRdefTypeIndex::kFloat4},
@@ -2328,10 +2336,11 @@ void DxbcShaderTranslator::WriteResourceDefinition() {
     auto& constant_clip_correction = *reinterpret_cast<dxbc::RdefVariable*>(
         shader_object_.data() + constant_position_dwords_clip_correction);
     constant_clip_correction.name_ptr = constant_name_ptr_clip_correction;
-    constant_clip_correction.size_bytes = sizeof(float) * 4 * 11;
+    constant_clip_correction.size_bytes = sizeof(float) * 4 * kClipCorrectionRows;
     constant_clip_correction.flags = dxbc::kRdefVariableFlagUsed;
     constant_clip_correction.type_ptr =
-        types_ptr + sizeof(dxbc::RdefType) * uint32_t(ShaderRdefTypeIndex::kFloat4Array11);
+        types_ptr +
+        sizeof(dxbc::RdefType) * uint32_t(ShaderRdefTypeIndex::kFloat4ArrayClipCorrection);
     constant_clip_correction.start_texture = UINT32_MAX;
     constant_clip_correction.start_sampler = UINT32_MAX;
   }
@@ -2416,7 +2425,7 @@ void DxbcShaderTranslator::WriteResourceDefinition() {
         cbuffer.variable_count = 1;
         cbuffer.variables_ptr =
             (constant_position_dwords_clip_correction - blob_position_dwords) * sizeof(uint32_t);
-        cbuffer.size_vector_aligned_bytes = sizeof(float) * 4 * 11;
+        cbuffer.size_vector_aligned_bytes = sizeof(float) * 4 * kClipCorrectionRows;
       } else {
         assert_unhandled_case(i);
       }
@@ -3368,7 +3377,7 @@ void DxbcShaderTranslator::WriteShaderCode() {
     ao_.OpDclConstantBuffer(dxbc::Src::CB(dxbc::Src::Dcl, cbuffer_index_clip_correction_,
                                           uint32_t(CbufferRegister::kClipCorrection),
                                           uint32_t(CbufferRegister::kClipCorrection)),
-                            11);
+                            kClipCorrectionRows);
   }
 
   // Samplers.

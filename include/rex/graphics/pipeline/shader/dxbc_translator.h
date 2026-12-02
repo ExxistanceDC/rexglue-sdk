@@ -206,10 +206,11 @@ class DxbcShaderTranslator : public ShaderTranslator {
     kBoolLoopConstants,
     kFetchConstants,
     kDescriptorIndices,
-    // Only with set_clip_correction: float4 [11] - rows 0-3 a matrix, [4].x the enable word (as
-    // bits: 1 = apply it, 2 = keep the NDC depth from [5].w on), [4].yzw the vertex eye shift,
-    // [5].xyz the pixel eye shift (set_eye_lanes); rows 6-9 the motion matrix and [10].zw the
-    // motion vector scale (motion vector variants); [10].xy the jitter.
+    // Only with set_clip_correction: float4 [kClipCorrectionRows] - rows 0-3 a matrix, [4].x the
+    // enable word (as bits: 1 = apply it, 2 = keep the NDC depth from [5].w on), [4].yzw the
+    // vertex eye shift, [5].xyz the pixel eye shift (set_eye_lanes); rows 6-9 the motion matrix
+    // and [10].zw the motion vector scale (motion vector variants); [10].xy the jitter; [11] the
+    // shifts of set_shift_lanes.
     kClipCorrection,
   };
 
@@ -250,6 +251,21 @@ class DxbcShaderTranslator : public ShaderTranslator {
     eye_lanes_vertex_ = vertex;
     eye_lanes_pixel_ = pixel;
   }
+
+  // Shift lanes (with set_clip_correction): up to four more lanes (register, component) of vertex
+  // and domain shaders' float constants that a redrawn frame offsets - e.g. a game's projective
+  // texture lookups (a shadow map's coordinates as dot products of constant rows with the world
+  // position, the offset in .w), which must follow the object casting the shadow when it moves:
+  // absolutely addressed reads of lane i get kClipCorrection [11] component i added. The host sets
+  // zeros for the original frame. A register of UINT32_MAX: no lane.
+  struct ShiftLanes {
+    uint32_t constant[4] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+    uint32_t component[4] = {};
+  };
+  void set_shift_lanes(const ShiftLanes& vertex) { shift_lanes_vertex_ = vertex; }
+
+  // The size of kClipCorrection in float4 rows.
+  static constexpr uint32_t kClipCorrectionRows = 12;
 
   // Some are referenced in xenos_draw.hlsli - check it too when updating!
   enum : uint32_t {
@@ -1024,8 +1040,8 @@ class DxbcShaderTranslator : public ShaderTranslator {
     kFloat4Array4,
     // User clip planes.
     kFloat4Array6,
-    // Clip correction.
-    kFloat4Array11,
+    // Clip correction (kClipCorrectionRows).
+    kFloat4ArrayClipCorrection,
     // Float constants - size written dynamically.
     kFloat4ConstantArray,
     // Bool constants, texture signedness, front/back stencil, render target
@@ -1068,6 +1084,7 @@ class DxbcShaderTranslator : public ShaderTranslator {
   bool clip_correction_ = false;
   uint32_t motion_vector_target_ = 1;
   EyeLanes eye_lanes_vertex_, eye_lanes_pixel_;
+  ShiftLanes shift_lanes_vertex_;
 
   struct SystemConstantRdef {
     const char* name;
