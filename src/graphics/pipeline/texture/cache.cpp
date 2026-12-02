@@ -995,6 +995,13 @@ void TextureCache::GetGuestMemoryRanges(const xenos::xe_gpu_texture_fetch_t& fet
                                         uint32_t* base_address_out, uint32_t* base_length_out,
                                         uint32_t* mips_address_out, uint32_t* mips_length_out) {
   *base_address_out = *base_length_out = *mips_address_out = *mips_length_out = 0;
+  // Not a texture (a shader may name a slot the title filled with vertex fetch constants): no
+  // memory, and no warning - BindingInfoFromFetchConstant would warn on every call.
+  if (fetch.type != xenos::FetchConstantType::kTexture &&
+      (fetch.type != xenos::FetchConstantType::kInvalidTexture ||
+       !REXCVAR_GET(gpu_allow_invalid_fetch_constants))) {
+    return;
+  }
   TextureKey key;
   BindingInfoFromFetchConstant(fetch, key, nullptr);
   if (!key.is_valid) {
