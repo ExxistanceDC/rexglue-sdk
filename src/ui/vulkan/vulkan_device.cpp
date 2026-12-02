@@ -251,7 +251,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         if (std::getenv("FM4_VULKAN_PIPELINE_STATS")) {
           XE_UI_VULKAN_STRUCT_EXTENSION(KHR_pipeline_executable_properties)
         }
-        if (const char* wrap = std::getenv("FM4_VULKAN_WRAP_PS"); wrap && std::atoi(wrap) == 1) {
+        // The host renderer's cylindrical wrap in its pixel shaders (its default), unless
+        // FM4_VULKAN_WRAP_PS asks for another form.
+        if (const char* wrap = std::getenv("FM4_VULKAN_WRAP_PS"); !wrap || !*wrap || std::atoi(wrap) == 1) {
           XE_UI_VULKAN_STRUCT_EXTENSION(KHR_fragment_shader_barycentric)
         }
       }
