@@ -709,8 +709,14 @@ object_ref<UserModule> KernelState::LoadUserModule(const std::string_view raw_na
   // can't hold the global lock across LoadFromFile or DllMain ATTACH.
   {
     auto global_lock = global_critical_region_.Acquire();
+    // A module already loaded under another spelling of the path (device prefix, case) is the
+    // same module (XexLoadImage returns it again); a raw comparison let such a second load reach
+    // the recompiled-library check below, which refused it (FM4 reloads XMediaFacade by another
+    // path after "Quit race" and showed the dirty disc error).
+    const std::string normalized_path = NormalizeGuestPath(path);
     for (auto& existing_module : user_modules_) {
-      if (existing_module->path() == path) {
+      if (existing_module->path() == path ||
+          NormalizeGuestPath(existing_module->path()) == normalized_path) {
         return existing_module;
       }
     }
@@ -752,7 +758,8 @@ object_ref<UserModule> KernelState::LoadUserModule(const std::string_view raw_na
       auto global_lock = global_critical_region_.Acquire();
       auto [lib_it, inserted] = module_libraries_.emplace(lib_key, rex::platform::DynamicLibrary{});
       if (!inserted) {
-        REXSYS_ERROR("Recompiled module '{}' already loaded; refusing duplicate load", lib_key);
+        REXSYS_ERROR("Recompiled module '{}' already loaded; refusing duplicate load (as '{}')",
+                     lib_key, path);
         object_table()->ReleaseHandle(module->handle());
         return nullptr;
       }
