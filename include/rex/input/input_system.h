@@ -14,6 +14,7 @@
 #include <atomic>
 #include <bitset>
 #include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -101,6 +102,10 @@ class InputSystem : public system::IInputSystem {
   std::atomic<int> ui_input_blockers_{0};
   // Masked out per user until the guest sees them released.
   std::array<uint16_t, kMaxGuestUsers> consumed_buttons_ = {};
+
+  // The device list is re-enumerated on every query, from the guest's threads and from host UI
+  // reading the pads while a dialog is open (the drawing thread): one query at a time.
+  std::recursive_mutex mutex_;
 };
 
 /// Create a default InputSystem with SDL + MnK + NOP drivers.
