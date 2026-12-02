@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -31,6 +32,7 @@ class XFile;
 namespace rex::filesystem {
 
 class Device;
+class Entry;
 class File;
 
 // Matches https://source.winehq.org/source/include/winternl.h#1591.
@@ -75,6 +77,14 @@ enum FileAttributeFlags : uint32_t {
   kFileAttributeEncrypted = 0x4000,
 };
 
+// The files open on an entry. Each File holds it, so a File closed after its entry is gone (its
+// device unmounted under an open handle) finds `entry` null instead of reading a freed Entry.
+// `entry` is cleared, and read for a delete on close, under the global critical region.
+struct EntryOpenState {
+  std::atomic<uint32_t> open_files{0};
+  Entry* entry = nullptr;
+};
+
 class Entry {
  public:
   virtual ~Entry();
@@ -98,7 +108,11 @@ class Entry {
   virtual bool SetCreateTimestamp([[maybe_unused]] uint64_t timestamp) { return false; }
   virtual bool SetAccessTimestamp([[maybe_unused]] uint64_t timestamp) { return false; }
   virtual bool SetWriteTimestamp([[maybe_unused]] uint64_t timestamp) { return false; }
+  // NT delete on close (FileDispositionInformation, FILE_DELETE_ON_CLOSE): the entry is deleted
+  // when the last File open on it is destroyed (File::~File). A directory goes only if empty then.
   void SetForDeletion(bool delete_on_close) { delete_on_close_ = delete_on_close; }
+  // Files open on this entry now.
+  uint32_t open_files() const { return open_state_->open_files.load(std::memory_order_acquire); }
 
   bool is_read_only() const;
 
@@ -115,6 +129,10 @@ class Entry {
   Entry* CreateEntry(const std::string_view name, uint32_t attributes);
   bool Delete(Entry* entry);
   bool Delete();
+  // A directory with nothing in it: no child entries (and, on a host device, nothing on the host).
+  virtual bool IsEmptyDirectory() const {
+    return (attributes_ & kFileAttributeDirectory) && children_.empty();
+  }
   virtual bool Truncate() { return false; }
   X_STATUS Rename(const std::filesystem::path& file_path);
   void Touch();
@@ -134,7 +152,13 @@ class Entry {
   virtual void update() { return; }
 
  protected:
+  friend class File;
+
   Entry(Device* device, Entry* parent, const std::string_view path);
+
+  // The last File open on this entry was destroyed with the entry set for deletion: delete it
+  // (this object with it, on success). Called under the global critical region.
+  void DeleteOnClose();
 
   virtual std::unique_ptr<Entry> CreateEntryInternal(const std::string_view name,
                                                      uint32_t attributes) {
@@ -165,6 +189,7 @@ class Entry {
   uint64_t write_timestamp_;
   std::vector<std::unique_ptr<Entry>> children_;
   bool delete_on_close_ = false;
+  std::shared_ptr<EntryOpenState> open_state_;
 };
 
 }  // namespace rex::filesystem

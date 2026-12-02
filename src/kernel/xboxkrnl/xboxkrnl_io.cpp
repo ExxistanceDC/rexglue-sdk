@@ -63,6 +63,8 @@ struct CreateOptions {
   static const uint32_t FILE_NON_DIRECTORY_FILE = 0x00000040;
   // Optimization - file access will be random, not sequential.
   static const uint32_t FILE_RANDOM_ACCESS = 0x00000800;
+  // The file is deleted when its last handle closes (rex::filesystem::File::~File).
+  static const uint32_t FILE_DELETE_ON_CLOSE = 0x00001000;
 };
 
 static bool IsValidPath(const std::string_view s, bool is_pattern) {
@@ -178,6 +180,9 @@ u32 NtCreateFile_entry(mapped_u32 handle_out, u32 desired_access,
     bool synchronous = (create_options & CreateOptions::FILE_SYNCHRONOUS_IO_ALERT) ||
                        (create_options & CreateOptions::FILE_SYNCHRONOUS_IO_NONALERT);
     file = object_ref<XFile>(new XFile(REX_KERNEL_STATE(), vfs_file, synchronous));
+    if (create_options & CreateOptions::FILE_DELETE_ON_CLOSE) {
+      vfs_file->entry()->SetForDeletion(true);
+    }
 
     // Handle ref is incremented, so return that.
     handle = file->handle();

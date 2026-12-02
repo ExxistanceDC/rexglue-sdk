@@ -71,6 +71,13 @@ std::unique_ptr<memory::MappedMemory> HostPathEntry::OpenMapped(memory::MappedMe
   return memory::MappedMemory::Open(host_path_, mode, offset, length);
 }
 
+bool HostPathEntry::IsEmptyDirectory() const {
+  // The host too: a file put there behind the VFS is not in the tree, and a directory's delete
+  // removes everything under it.
+  std::error_code ec;
+  return Entry::IsEmptyDirectory() && std::filesystem::is_empty(host_path_, ec) && !ec;
+}
+
 bool HostPathEntry::Truncate() {
   if (is_read_only() || (attributes_ & kFileAttributeDirectory)) {
     return false;

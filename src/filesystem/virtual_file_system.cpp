@@ -382,6 +382,13 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
     }
   }
 
+  // Set for deletion and still open: NT refuses a new open until the last handle closes and the
+  // file is gone, so a file made again under the name is never the one deleted.
+  if (entry && entry->delete_on_close() && entry->open_files() > 0) {
+    *out_action = FileAction::kDoesNotExist;
+    return X_STATUS_DELETE_PENDING;
+  }
+
   // Check if exists (if we need it to), or that it doesn't (if it shouldn't).
   switch (creation_disposition) {
     case FileDisposition::kOpen:

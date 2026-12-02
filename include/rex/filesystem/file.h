@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <span>
 
 #include <rex/system/xtypes.h>
@@ -19,11 +20,14 @@
 namespace rex::filesystem {
 
 class Entry;
+struct EntryOpenState;
 
 class File {
  public:
-  File(uint32_t file_access, Entry* entry) : file_access_(file_access), entry_(entry) {}
-  virtual ~File() = default;
+  // Counts itself open on `entry`; the destructor, run by Destroy() once the subclass has let go
+  // of its host handle, deletes an entry set for deletion when it was the last one open.
+  File(uint32_t file_access, Entry* entry);
+  virtual ~File();
 
   virtual void Destroy() = 0;
 
@@ -66,6 +70,9 @@ class File {
   // rex::filesystem::FileAccess
   uint32_t file_access_ = 0;
   Entry* entry_ = nullptr;
+
+ private:
+  std::shared_ptr<EntryOpenState> open_state_;
 };
 
 }  // namespace rex::filesystem

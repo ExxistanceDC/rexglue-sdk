@@ -14,6 +14,8 @@
 #include <rex/filesystem.h>
 #include <rex/filesystem/device.h>  // NoteContentChange
 #include <rex/filesystem/entry.h>
+#include <rex/filesystem/file.h>
+#include <rex/logging.h>
 #include <rex/string.h>
 
 namespace rex::filesystem {
@@ -27,13 +29,55 @@ Entry::Entry(Device* device, Entry* parent, const std::string_view path)
       allocation_size_(0),
       create_timestamp_(0),
       access_timestamp_(0),
-      write_timestamp_(0) {
+      write_timestamp_(0),
+      open_state_(std::make_shared<EntryOpenState>()) {
   assert_not_null(device);
   absolute_path_ = rex::string::utf8_join_guest_paths(device->mount_path(), path);
   name_ = rex::string::utf8_find_name_from_guest_path(path);
+  open_state_->entry = this;
 }
 
-Entry::~Entry() = default;
+Entry::~Entry() {
+  auto global_lock = global_critical_region_.Acquire();
+  open_state_->entry = nullptr;
+}
+
+void Entry::DeleteOnClose() {
+  delete_on_close_ = false;  // one attempt: a file made again under this name is not deleted
+  if (!parent_) {
+    return;
+  }
+  if ((attributes_ & kFileAttributeDirectory) && !IsEmptyDirectory()) {
+    // NT refuses to set a non-empty directory for deletion; it is kept here instead.
+    REXFS_WARN("Delete on close: '{}' is a directory that is not empty; kept", absolute_path_);
+    return;
+  }
+  const std::string path = absolute_path_;
+  if (!parent_->Delete(this)) {  // on success `this` is gone
+    REXFS_WARN("Delete on close: '{}' could not be deleted", path);
+  }
+}
+
+File::File(uint32_t file_access, Entry* entry) : file_access_(file_access), entry_(entry) {
+  if (entry) {
+    open_state_ = entry->open_state_;
+    open_state_->open_files.fetch_add(1, std::memory_order_acq_rel);
+  }
+}
+
+File::~File() {
+  if (!open_state_ || open_state_->open_files.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+    return;
+  }
+  // The last file open on the entry. Its subclass's host handle is closed by now (members go
+  // before the base), so a host file can be removed. A File opened meanwhile keeps the entry.
+  auto global_lock = rex::thread::global_critical_region::AcquireDirect();
+  Entry* entry = open_state_->entry;
+  if (entry && entry->delete_on_close() &&
+      open_state_->open_files.load(std::memory_order_acquire) == 0) {
+    entry->DeleteOnClose();
+  }
+}
 
 void Entry::Dump(rex::string::StringBuffer* string_buffer, int indent) {
   for (int i = 0; i < indent; ++i) {
