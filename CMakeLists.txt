@@ -124,7 +124,15 @@ if(NOT WIN32)
         # Large code model on Linux x86_64 for linking with very large recompiled executables (35MB+).
         # macOS uses small: the ld64 linker on macOS 15+ rejects text relocations produced
         # by -mcmodel=large, and macOS maps binaries in the low address space so ±2GB is sufficient.
-        add_compile_options(-mcmodel=large)
+        # REXGLUE_X64_CODE_MODEL=small builds with the default model instead: direct calls and RIP-relative data
+        # where the large model reaches every function and global through the GOT with 64-bit immediates. The
+        # linker checks every relocation's range, so a binary that links is correct.
+        set(REXGLUE_X64_CODE_MODEL "large" CACHE STRING "Linux x86-64 code model: large or small")
+        set_property(CACHE REXGLUE_X64_CODE_MODEL PROPERTY STRINGS large small)
+        if(NOT REXGLUE_X64_CODE_MODEL MATCHES "^(large|small)$")
+            message(FATAL_ERROR "REXGLUE_X64_CODE_MODEL is large or small, not '${REXGLUE_X64_CODE_MODEL}'")
+        endif()
+        add_compile_options(-mcmodel=${REXGLUE_X64_CODE_MODEL})
     else()
         add_compile_options(-mcmodel=small)
     endif()
