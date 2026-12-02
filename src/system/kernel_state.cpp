@@ -584,6 +584,24 @@ object_ref<XModule> KernelState::GetModule(const std::string_view name, bool use
   return nullptr;
 }
 
+object_ref<XModule> KernelState::GetModuleByHModule(uint32_t hmodule_ptr) {
+  if (!hmodule_ptr) {
+    return nullptr;
+  }
+  auto global_lock = global_critical_region_.Acquire();
+  for (auto& kernel_module : kernel_modules_) {
+    if (kernel_module->hmodule_ptr() == hmodule_ptr) {
+      return retain_object<XModule>(kernel_module.get());
+    }
+  }
+  for (auto& user_module : user_modules_) {
+    if (user_module->hmodule_ptr() == hmodule_ptr) {
+      return retain_object<XModule>(user_module.get());
+    }
+  }
+  return nullptr;
+}
+
 object_ref<XThread> KernelState::PrepareModuleLaunch(object_ref<UserModule> module) {
   if (!module->is_executable()) {
     return nullptr;
@@ -947,7 +965,9 @@ void KernelState::UnloadUserModule(const object_ref<UserModule>& module, bool ca
       found_module = true;
     }
 
-    if (found_module) {
+    // A module whose table entry was already removed (see XModule::GetFromHModule) has no handle
+    // left to release; handle() would read past the end of its empty handle list.
+    if (found_module && !module->handles().empty()) {
       object_table()->ReleaseHandle(module->handle());
     }
   }

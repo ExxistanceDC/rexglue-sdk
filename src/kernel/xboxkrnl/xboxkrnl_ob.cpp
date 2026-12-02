@@ -165,7 +165,10 @@ u32 ObDereferenceObject_entry(u32 native_ptr) {
 
   auto object = XObject::GetNativeObject<XObject>(
       REX_KERNEL_STATE(), REX_KERNEL_MEMORY()->TranslateVirtual(native_ptr));
-  if (object) {
+  if (object && !util::ObjectTable::IsGuestCloseRefused(object.get(), object->handles().empty()
+                                                                         ? 0
+                                                                         : object->handle(),
+                                                        "ObDereferenceObject")) {
     object->ReleaseHandle();
   }
 
@@ -251,7 +254,7 @@ u32 NtDuplicateObject_entry(u32 handle, mapped_u32 new_handle_ptr, u32 options) 
 
   if (options == 1 /* DUPLICATE_CLOSE_SOURCE */) {
     // Always close the source object.
-    REX_KERNEL_OBJECTS()->RemoveHandle(handle);
+    REX_KERNEL_OBJECTS()->RemoveGuestHandle(handle);
   }
 
   return result;
@@ -259,7 +262,7 @@ u32 NtDuplicateObject_entry(u32 handle, mapped_u32 new_handle_ptr, u32 options) 
 
 u32 NtClose_entry(u32 handle) {
   REXKRNL_IMPORT_TRACE("NtClose", "handle={:#x}", (uint32_t)handle);
-  auto result = REX_KERNEL_OBJECTS()->ReleaseHandle(handle);
+  auto result = REX_KERNEL_OBJECTS()->ReleaseGuestHandle(handle);
   REXKRNL_IMPORT_RESULT("NtClose", "{:#x}", result);
   return result;
 }

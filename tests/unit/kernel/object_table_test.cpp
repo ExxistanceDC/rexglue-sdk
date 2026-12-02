@@ -552,6 +552,135 @@ TEST_CASE("ObjectTable GetAllObjects returns all objects", "[kernel][object_tabl
 }
 
 // =============================================================================
+// ObjectTable guest closes (NtClose and friends) and modules
+// =============================================================================
+
+// An object of the module type (an XModule needs a KernelState; the table only reads the type).
+class TestModuleObject : public XObject {
+ public:
+  static constexpr Type kObjectType = Type::Module;
+  TestModuleObject() : XObject(Type::Module) {}
+};
+
+TEST_CASE("ObjectTable guest close of a module's handle is refused", "[kernel][object_table]") {
+  InitTestLogging();
+
+  ObjectTable table;
+  auto* module = new TestModuleObject();
+  X_HANDLE handle = 0;
+  table.AddHandle(module, &handle);
+
+  // A stale handle value whose slot a module has since taken: the module stays in the table.
+  CHECK(table.ReleaseGuestHandle(handle) == X_STATUS_INVALID_HANDLE);
+  CHECK(table.RemoveGuestHandle(handle) == X_STATUS_INVALID_HANDLE);
+  CHECK(table.LookupObject<XObject>(handle).get() == module);
+  CHECK(module->handles().size() == 1);
+
+  // The host's own release (UnloadUserModule) still takes it out.
+  CHECK(table.ReleaseHandle(handle) == X_STATUS_SUCCESS);
+  CHECK(table.LookupObject<XObject>(handle).get() == nullptr);
+
+  module->Release();
+  table.Reset();
+}
+
+TEST_CASE("ObjectTable guest close of another object's handle releases it",
+          "[kernel][object_table]") {
+  InitTestLogging();
+  DestructorCountReset reset;
+
+  ObjectTable table;
+  auto* obj = new TestObject();
+  X_HANDLE handle = 0;
+  table.AddHandle(obj, &handle);
+  obj->Release();  // the table's reference only
+
+  CHECK(table.ReleaseGuestHandle(handle) == X_STATUS_SUCCESS);
+  CHECK(table.LookupObject<XObject>(handle).get() == nullptr);
+  CHECK(TestObject::destructor_count == 1);
+
+  auto* obj2 = new TestObject();
+  X_HANDLE handle2 = 0;
+  table.AddHandle(obj2, &handle2);
+  obj2->Release();
+  CHECK(table.RemoveGuestHandle(handle2) == X_STATUS_SUCCESS);
+  CHECK(TestObject::destructor_count == 2);
+
+  table.Reset();
+}
+
+TEST_CASE("ObjectTable does not hand a freed slot out again at once", "[kernel][object_table]") {
+  InitTestLogging();
+  DestructorCountReset reset;
+
+  ObjectTable table;
+  auto* first = new TestObject();
+  X_HANDLE stale = 0;
+  table.AddHandle(first, &stale);
+  first->Release();
+  CHECK(table.ReleaseGuestHandle(stale) == X_STATUS_SUCCESS);  // closed: the slot is free
+
+  // The next objects take the following slots, not the freed one.
+  auto* module = new TestModuleObject();
+  auto* other = new TestObject();
+  X_HANDLE module_handle = 0, other_handle = 0;
+  table.AddHandle(module, &module_handle);
+  table.AddHandle(other, &other_handle);
+  CHECK(module_handle != stale);
+  CHECK(other_handle != stale);
+
+  // A second close of the stale value fails and touches nothing.
+  CHECK(table.ReleaseGuestHandle(stale) == X_STATUS_INVALID_HANDLE);
+  CHECK(table.ReleaseHandle(stale) == X_STATUS_INVALID_HANDLE);
+  CHECK(table.LookupObject<XObject>(module_handle).get() == module);
+  CHECK(table.LookupObject<XObject>(other_handle).get() == other);
+
+  module->Release();
+  other->Release();
+  table.Reset();
+}
+
+TEST_CASE("ObjectTable next-fit slots wrap round the table and never hand out slot 0",
+          "[kernel][object_table]") {
+  InitTestLogging();
+  DestructorCountReset reset;
+
+  ObjectTable table;
+  auto* kept = new TestObject();  // one object held throughout, its slot never handed out again
+  X_HANDLE kept_handle = 0;
+  table.AddHandle(kept, &kept_handle);
+
+  // Well past the first table size (16K slots): open and close, as a title's file churn does.
+  bool all_valid = true;
+  for (int i = 0; i < 40000; ++i) {
+    auto* obj = new TestObject();
+    X_HANDLE handle = 0;
+    if (table.AddHandle(obj, &handle) != X_STATUS_SUCCESS || handle == XObject::kHandleBase ||
+        handle == kept_handle) {
+      all_valid = false;
+    }
+    obj->Release();
+    table.ReleaseHandle(handle);
+  }
+  CHECK(all_valid);
+  CHECK(TestObject::destructor_count == 40000);
+  CHECK(table.LookupObject<XObject>(kept_handle).get() == kept);
+
+  kept->Release();
+  table.Reset();
+}
+
+TEST_CASE("ObjectTable IsGuestCloseRefused only refuses modules", "[kernel][object_table]") {
+  InitTestLogging();
+
+  TestObject plain;
+  TestModuleObject module;
+  CHECK_FALSE(ObjectTable::IsGuestCloseRefused(nullptr, 0, "test"));
+  CHECK_FALSE(ObjectTable::IsGuestCloseRefused(&plain, 0, "test"));
+  CHECK(ObjectTable::IsGuestCloseRefused(&module, 0, "test"));
+}
+
+// =============================================================================
 // TODO: Tests requiring kernel integration
 // =============================================================================
 

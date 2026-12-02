@@ -238,7 +238,7 @@ u32 CloseHandle_entry(u32 hObject) {
   uint32_t h = static_cast<uint32_t>(hObject);
   if (h == kInvalidHandleValue || h == 0)
     return 0;
-  auto status = REX_KERNEL_OBJECTS()->ReleaseHandle(h);
+  auto status = REX_KERNEL_OBJECTS()->ReleaseGuestHandle(h);
   if (XFAILED(status)) {
     REXKRNL_WARN("rexcrt_CloseHandle: unknown handle {:#x}", h);
     return 0;

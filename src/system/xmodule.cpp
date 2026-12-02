@@ -58,8 +58,27 @@ X_STATUS XModule::GetSection(const std::string_view name, uint32_t* out_section_
 }
 
 object_ref<XModule> XModule::GetFromHModule(KernelState* kernel_state, void* hmodule) {
-  // Grab the object from our stashed kernel handle
-  return kernel_state->object_table()->LookupObject<XModule>(GetHandleFromHModule(hmodule));
+  if (!hmodule) {
+    return nullptr;
+  }
+  // The handle stashed in the loader entry is a fast path only. A module's object-table entry can
+  // be lost while the module stays loaded (a title closing a stale handle value whose slot the
+  // module has since taken), and the slot may then belong to another object; the HMODULE, the
+  // loader entry itself, is what names the module. FM4: speech set-up called through a null
+  // export after XexUnloadImage had failed this lookup and left SpeechFacade loaded.
+  uint32_t guest_hmodule = kernel_state->memory()->HostToGuestVirtual(hmodule);
+  auto module =
+      kernel_state->object_table()->LookupObject<XModule>(GetHandleFromHModule(hmodule));
+  if (module && module->hmodule_ptr() == guest_hmodule) {
+    return module;
+  }
+  module = kernel_state->GetModuleByHModule(guest_hmodule);
+  if (module) {
+    REXSYS_WARN("Module '{}' (HMODULE {:08X}) has lost its object-table handle {:08X}: found by "
+                "its loader entry",
+                module->name(), guest_hmodule, GetHandleFromHModule(hmodule));
+  }
+  return module;
 }
 
 uint32_t XModule::GetHandleFromHModule(void* hmodule) {

@@ -37,6 +37,18 @@ class ObjectTable {
   X_STATUS RetainHandle(X_HANDLE handle);
   X_STATUS ReleaseHandle(X_HANDLE handle);
   X_STATUS RemoveHandle(X_HANDLE handle);
+  // ReleaseHandle / RemoveHandle on a title's behalf (NtClose, NtDuplicateObject's
+  // DUPLICATE_CLOSE_SOURCE). A handle that names a module is refused with
+  // X_STATUS_INVALID_HANDLE: see IsGuestCloseRefused.
+  X_STATUS ReleaseGuestHandle(X_HANDLE handle);
+  X_STATUS RemoveGuestHandle(X_HANDLE handle);
+  // Modules are in the table for the host's bookkeeping only (XModule::GetFromHModule's fast
+  // path). A title names a module by its HMODULE, the loader entry, and lets go of it with
+  // XexUnloadImage, never through a handle; a title's close or dereference that lands on a module
+  // is a stale handle value whose slot the module has since taken (freed slots are reused at
+  // once). On the console that value names nothing, so it fails instead of taking the module out
+  // of the table. Logs a warning when it refuses.
+  static bool IsGuestCloseRefused(const XObject* object, X_HANDLE handle, const char* what);
 
   bool Save(stream::ByteStream* stream);
   bool Restore(stream::ByteStream* stream);

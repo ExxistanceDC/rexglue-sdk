@@ -124,6 +124,7 @@ u32 XexLoadImage_entry(mapped_string module_name, u32 module_flags, u32 min_vers
 u32 XexUnloadImage_entry(mapped_void hmodule) {
   auto module = XModule::GetFromHModule(REX_KERNEL_STATE(), hmodule);
   if (!module) {
+    REXKRNL_WARN("XexUnloadImage: {:08X} is not a loaded module", hmodule.guest_address());
     return X_STATUS_INVALID_HANDLE;
   }
   if (module->module_type() == XModule::ModuleType::kKernelModule) {
@@ -192,6 +193,9 @@ u32 XexGetProcedureAddress_entry(mapped_void hmodule, u32 ordinal, mapped_u32 ou
       *out_function_ptr = 0;
       result = X_STATUS_DRIVER_ENTRYPOINT_NOT_FOUND;
     }
+  } else {
+    REXKRNL_WARN("XexGetProcedureAddress: {:08X} is not a loaded module (ordinal {:X}, caller {:08X})",
+                 hmodule.guest_address(), ordinal, caller_address);
   }
 
   return result;

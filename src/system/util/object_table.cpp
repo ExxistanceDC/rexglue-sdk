@@ -10,7 +10,9 @@
  */
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
+#include <string>
 
 #include <rex/logging.h>
 #include <rex/stream.h>
@@ -44,13 +46,19 @@ void ObjectTable::Reset() {
 }
 
 X_STATUS ObjectTable::FindFreeSlot(uint32_t* out_slot) {
-  // Find a free slot.
+  // Find a free slot: the next one after the slot handed out last (next fit), not the lowest free
+  // one. A slot freed by a close is then not handed out again until the scan has gone round the
+  // whole table, so a title's second close of a handle it already closed finds the slot empty and
+  // fails (X_STATUS_INVALID_HANDLE), as a stale handle should. Reusing the slot at once let such a
+  // close take out whatever object had just been given it: FM4 closed a handle twice and took
+  // SpeechFacade's module entry this way, then called a null export.
   uint32_t slot = last_free_entry_;
   uint32_t scan_count = 0;
   while (scan_count < table_capacity_) {
     ObjectTableEntry& entry = table_[slot];
-    if (!entry.object) {
+    if (!entry.object && slot != 0) {
       *out_slot = slot;
+      last_free_entry_ = (slot + 1) % table_capacity_;
       return X_STATUS_SUCCESS;
     }
     scan_count++;
@@ -69,7 +77,8 @@ X_STATUS ObjectTable::FindFreeSlot(uint32_t* out_slot) {
   }
 
   // Never allow 0 handles.
-  slot = ++last_free_entry_;
+  slot = std::max(last_free_entry_, 1u);
+  last_free_entry_ = slot + 1;
   *out_slot = slot;
 
   return X_STATUS_SUCCESS;
@@ -161,7 +170,9 @@ X_STATUS ObjectTable::ReleaseHandle(X_HANDLE handle) {
   auto global_lock = global_critical_region_.Acquire();
 
   ObjectTableEntry* entry = LookupTable(handle);
-  if (!entry) {
+  // An empty slot: the handle was closed already (its count would otherwise go below zero and the
+  // close report success).
+  if (!entry || !entry->object) {
     return X_STATUS_INVALID_HANDLE;
   }
 
@@ -212,6 +223,75 @@ X_STATUS ObjectTable::RemoveHandle(X_HANDLE handle) {
   }
 
   return X_STATUS_SUCCESS;
+}
+
+// The calling guest thread's call stack (the back chain at r1, each caller's return address 8
+// bytes below its frame), so a log line names the code that closed a handle it no longer owned.
+static std::string GuestCallers() {
+  auto* thread = XThread::GetCurrentThread();
+  if (!thread || !thread->thread_state() || !thread->thread_state()->context()) {
+    return "-";
+  }
+  const auto* context = thread->thread_state()->context();
+  std::string callers = fmt::format("{:08X}", static_cast<uint32_t>(context->lr));
+  auto* memory = thread->memory();
+  auto on_stack = [](uint32_t a) { return a >= 0x70000000u && a < 0x80000000u && !(a & 3); };
+  uint32_t frame = context->r1.u32;
+  for (int i = 0; i < 12 && on_stack(frame); ++i) {
+    uint32_t back_chain = memory->TranslateVirtual<rex::be<uint32_t>*>(frame)->get();
+    if (!on_stack(back_chain) || back_chain <= frame) break;
+    uint32_t lr = memory->TranslateVirtual<rex::be<uint32_t>*>(back_chain - 8)->get();
+    if (lr < 0x82000000u || lr >= 0x90000000u) break;
+    callers += fmt::format(" <- {:08X}", lr);
+    frame = back_chain;
+  }
+  return callers;
+}
+
+bool ObjectTable::IsGuestCloseRefused(const XObject* object, X_HANDLE handle, const char* what) {
+  if (!object || object->type() != XObject::Type::Module) {
+    return false;
+  }
+  REXSYS_WARN("{} of handle {:08X} refused: it names a module, which a title never holds a handle "
+              "to (a stale handle value; guest stack {})",
+              what, handle, GuestCallers());
+  return true;
+}
+
+// A title's close of a handle value whose slot is empty: closed already. Reported (the first few),
+// with the closer's stack.
+static void ReportStaleGuestClose(X_HANDLE handle, const char* what) {
+  static std::atomic<int> reported{0};
+  if (reported.fetch_add(1) < 16) {
+    REXSYS_WARN("{} of handle {:08X}, which names nothing (closed already; guest stack {})", what,
+                handle, GuestCallers());
+  }
+}
+
+X_STATUS ObjectTable::ReleaseGuestHandle(X_HANDLE handle) {
+  auto global_lock = global_critical_region_.Acquire();
+  ObjectTableEntry* entry = LookupTable(handle);
+  if (entry && IsGuestCloseRefused(entry->object, handle, "Close")) {
+    return X_STATUS_INVALID_HANDLE;
+  }
+  if (entry && !entry->object) {
+    ReportStaleGuestClose(handle, "Close");
+    return X_STATUS_INVALID_HANDLE;
+  }
+  return ReleaseHandle(handle);
+}
+
+X_STATUS ObjectTable::RemoveGuestHandle(X_HANDLE handle) {
+  auto global_lock = global_critical_region_.Acquire();
+  ObjectTableEntry* entry = LookupTable(handle);
+  if (entry && IsGuestCloseRefused(entry->object, handle, "Close (DUPLICATE_CLOSE_SOURCE)")) {
+    return X_STATUS_INVALID_HANDLE;
+  }
+  if (entry && !entry->object) {
+    ReportStaleGuestClose(handle, "Close (DUPLICATE_CLOSE_SOURCE)");
+    return X_STATUS_INVALID_HANDLE;
+  }
+  return RemoveHandle(handle);
 }
 
 std::vector<object_ref<XObject>> ObjectTable::GetAllObjects() {

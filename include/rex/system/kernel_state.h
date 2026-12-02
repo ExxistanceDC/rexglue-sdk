@@ -239,6 +239,8 @@ class KernelState {
   void UnregisterUserModule(UserModule* module);
   bool IsKernelModule(const std::string_view name);
   object_ref<XModule> GetModule(const std::string_view name, bool user_only = false);
+  // The loaded module (kernel or user) whose loader entry is at this guest address, or null.
+  object_ref<XModule> GetModuleByHModule(uint32_t hmodule_ptr);
 
   object_ref<XThread> LaunchModule(object_ref<UserModule> module);
   object_ref<XThread> PrepareModuleLaunch(object_ref<UserModule> module);

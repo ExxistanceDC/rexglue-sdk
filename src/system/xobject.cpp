@@ -9,9 +9,11 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <atomic>
 #include <vector>
 
 #include <rex/chrono/clock.h>
+#include <rex/logging.h>
 #include <rex/stream.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/util/string_utils.h>  // For TranslateAnsiStringAddress
@@ -79,11 +81,32 @@ XObject::Type XObject::type() const {
   return type_;
 }
 
+// An object whose last handle was already released has an empty handle list; handles_[0] would read
+// the handle value it had, whose slot may now hold another object (taking that object's reference,
+// or taking it out of the table). Nothing to retain or release then.
+static bool NoHandleLeft(XObject* object, const char* what) {
+  if (!object->handles().empty()) {
+    return false;
+  }
+  static std::atomic<int> reported{0};
+  if (reported.fetch_add(1) < 8) {
+    REXSYS_WARN("{} on an object with no handle left (type {}): ignored", what,
+                static_cast<uint32_t>(object->type()));
+  }
+  return true;
+}
+
 void XObject::RetainHandle() {
+  if (NoHandleLeft(this, "RetainHandle")) {
+    return;
+  }
   kernel_state_->object_table()->RetainHandle(handles_[0]);
 }
 
 bool XObject::ReleaseHandle() {
+  if (NoHandleLeft(this, "ReleaseHandle")) {
+    return false;
+  }
   // FIXME: Return true when handle is actually released.
   return kernel_state_->object_table()->ReleaseHandle(handles_[0]) == X_STATUS_SUCCESS;
 }
