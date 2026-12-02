@@ -30,13 +30,17 @@ bool build_attn(BuilderContext& ctx) {
   return true;
 }
 
+// The fences are the compiler builtins rather than std::atomic_thread_fence: freestanding
+// generated code ([project] freestanding = true) has no C++ library (upstream bd833a2, v0.10.1,
+// emits the std:: names).
+
 bool build_sync(BuilderContext& ctx) {
   // sync: full barrier. Orders all combinations including StoreLoad,
   // which x86_64 TSO does not. seq_cst is the exact C++ mapping.
   //
   // x86_64: emits mfence.
   // ARM64:  emits dmb ish.
-  ctx.println("\tstd::atomic_thread_fence(std::memory_order_seq_cst);");
+  ctx.println("\t__atomic_thread_fence(__ATOMIC_SEQ_CST);");
   return true;
 }
 
@@ -46,7 +50,7 @@ bool build_lwsync(BuilderContext& ctx) {
   //
   // x86_64: TSO already orders those three.
   // ARM64:  emits dmb ish.
-  ctx.println("\tstd::atomic_thread_fence(std::memory_order_acq_rel);");
+  ctx.println("\t__atomic_thread_fence(__ATOMIC_ACQ_REL);");
   return true;
 }
 
@@ -56,7 +60,7 @@ bool build_eieio(BuilderContext& ctx) {
   //
   // x86_64: emits mfence.
   // ARM64:  emits dmb ish.
-  ctx.println("\tstd::atomic_thread_fence(std::memory_order_seq_cst);");
+  ctx.println("\t__atomic_thread_fence(__ATOMIC_SEQ_CST);");
   return true;
 }
 
