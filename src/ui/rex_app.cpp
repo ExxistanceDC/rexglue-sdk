@@ -303,6 +303,11 @@ bool ReXApp::ConstructRuntime(const PathConfig& paths) {
   return true;
 }
 
+std::string ReXApp::GetWindowTitle() const {
+  // The SDK build stamp by default.
+  return std::string(GetName()) + " " + REXGLUE_BUILD_TITLE;
+}
+
 bool ReXApp::SetupPresentation() {
   config_.gpu_plugin = REXCVAR_GET(gpu_plugin);
   config_.audio_factory = REX_AUDIO_BACKEND(rex::audio::sdl::SDLAudioSystem);
@@ -338,9 +343,7 @@ bool ReXApp::SetupPresentation() {
     return false;
   }
 
-  // Set window title with SDK build stamp
-  std::string title = std::string(GetName()) + " " + REXGLUE_BUILD_TITLE;
-  window_->SetTitle(title);
+  window_->SetTitle(GetWindowTitle());
 
   window_->AddListener(this);
   window_->AddInputListener(this, 0);

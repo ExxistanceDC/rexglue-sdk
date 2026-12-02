@@ -99,6 +99,10 @@ class ReXApp : public ui::WindowedApp, public ui::WindowListener, public ui::Win
   /// Called before Runtime::Setup(). Override to modify backend config.
   virtual void OnPreSetup(RuntimeConfig& config) {}
 
+  /// The main window's title, set when the window is created (after OnPreSetup). Default: the
+  /// app's name and the SDK build stamp (REXGLUE_BUILD_TITLE).
+  virtual std::string GetWindowTitle() const;
+
   /// Called before Runtime::LoadXexImage(). Override to modify xex image.
   virtual void OnLoadXexImage(std::string& xex_image) {}
 
