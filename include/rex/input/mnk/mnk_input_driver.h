@@ -11,11 +11,14 @@
 #pragma once
 
 #include <rex/input/input_driver.h>
+#include <rex/input/mnk/bind_modifiers.h>
 #include <rex/ui/window.h>
 #include <rex/ui/window_listener.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <queue>
 #include <string>
@@ -24,6 +27,33 @@ namespace rex::input::mnk {
 
 void SetMouseLookActive(bool active);
 bool IsMouseLookActive();
+
+// An app's own keyboard and mouse mapping, for a title whose controls depend on what is on the
+// screen (driving, menus, a free camera). Given to the mapper on every read of the device, under
+// the driver's lock (the mapper must not read input itself).
+struct MnkFrame {
+  const bool* key_down = nullptr;  // 256 entries, indexed by ui::VirtualKey (mouse buttons too)
+  double seconds = 0.0;            // since the previous read, by the clock (0 on the first)
+  float mouse_dx = 0.0f;           // pointer motion since the previous read, in pixels
+  float mouse_dy = 0.0f;
+  bool mouse_captured = false;     // the pointer is held by the window (mouse look)
+};
+// What the mapper returns: the pad, and whether the pointer is to be held by the window.
+struct MnkPad {
+  uint16_t buttons = 0;  // X_INPUT_GAMEPAD_* masks
+  uint8_t left_trigger = 0;
+  uint8_t right_trigger = 0;
+  int16_t thumb_lx = 0;
+  int16_t thumb_ly = 0;
+  int16_t thumb_rx = 0;
+  int16_t thumb_ry = 0;
+  bool capture_mouse = false;
+};
+using MnkPadMapper = std::function<MnkPad(const MnkFrame&)>;
+// Set, the mapper makes the pad instead of the keybind_* cvars and mnk_mouse, and decides when the
+// pointer is held (while the window has the focus, and SetMouseLookActive allows). Empty: the
+// cvars' mapping. The keystroke queue keeps the cvars' binds either way.
+void SetPadMapper(MnkPadMapper mapper);
 
 class MnkInputDriver final : public InputDriver,
                              public rex::ui::WindowInputListener,
@@ -95,7 +125,8 @@ class MnkInputDriver final : public InputDriver,
   // UI thread only.
   int32_t prev_mouse_x_ = 0;
   int32_t prev_mouse_y_ = 0;
-  bool mouse_captured_ = false;
+  // Written on the UI thread; an app's mapper reads it on the guest thread.
+  std::atomic<bool> mouse_captured_{false};
   // Whether the window has the pointer locked and is reporting relative motion.
   bool relative_mouse_mode_ = false;
   // Cursor visibility to restore on capture release - the window owner may run
@@ -118,6 +149,9 @@ class MnkInputDriver final : public InputDriver,
 
   // Packet number incremented on state change
   uint32_t packet_number_ = 0;
+
+  // The previous read, for the mapper's clock (guest thread, under state_mutex_).
+  std::chrono::steady_clock::time_point last_read_{};
 };
 
 }  // namespace rex::input::mnk

@@ -18,6 +18,7 @@
 #include <rex/ui/window.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -75,15 +76,11 @@ constexpr rex::input::DeviceId kMnkDevice = static_cast<rex::input::DeviceId>(0x
 constexpr size_t kMaxQueuedKeystrokes = 256;
 
 // Bind values are a comma-separated list of alternatives, each optionally
-// carrying modifier prefixes: "Q,I" or "Shift+W". Modifier matching is exact,
-// so "Up" stays silent while Shift is held and "Shift+Up" stays silent without
-// it. That is what lets the D-pad share the arrow keys. A consequence is
-// that binding a bare modifier name ("Shift") can never fire, since holding it
-// makes the live mask non-zero while the bind wants zero.
-constexpr uint8_t kModShift = 1u << 0;
-constexpr uint8_t kModCtrl = 1u << 1;
-constexpr uint8_t kModAlt = 1u << 2;
-
+// carrying modifier prefixes: "Q,I" or "Shift+W". A bind fires while its own
+// modifiers are held, whatever else is (ModifiersMatch): a held Shift silences
+// only the bare binds of keys that another bind takes with Shift ("Up" while
+// "Shift+Up" is the D-pad), so the D-pad still shares the arrow keys, W keeps
+// working with Shift held, and a bare modifier ("Shift") can be bound.
 uint8_t LiveModifiers(const bool (&key_down)[256]) {
   uint8_t mods = 0;
   if (key_down[static_cast<uint16_t>(rex::ui::VirtualKey::kShift)])
@@ -131,20 +128,44 @@ std::string_view TrimSpaces(std::string_view s) {
   return s;
 }
 
-bool TokenPressed(const bool (&key_down)[256], std::string_view token, uint8_t live_mods) {
-  uint8_t want = TakeModifiers(token);
-  if (want != live_mods) {
-    return false;
+// Per key, the modifiers its binds need (one table per read: the cvars are live-editable).
+using ClaimedModifiers = std::array<uint8_t, 256>;
+
+template <typename Fn>
+void ForEachToken(std::string_view rest, Fn&& fn) {
+  while (!rest.empty()) {
+    size_t comma = rest.find(',');
+    std::string_view token = rest.substr(0, comma);
+    if (comma == std::string_view::npos) {
+      rest = std::string_view();
+    } else {
+      rest.remove_prefix(comma + 1);
+    }
+    token = TrimSpaces(token);
+    if (!token.empty()) {
+      fn(token);
+    }
   }
+}
+
+bool TokenPressed(const bool (&key_down)[256], std::string_view token, uint8_t live_mods,
+                  const ClaimedModifiers& claimed) {
+  uint8_t want = TakeModifiers(token);
   rex::ui::VirtualKey vk = rex::ui::ParseVirtualKey(token);
   if (vk == rex::ui::VirtualKey::kNone) {
     return false;
   }
   uint16_t idx = static_cast<uint16_t>(vk);
-  return idx < 256 && key_down[idx];
+  if (idx >= 256 || !key_down[idx]) {
+    return false;
+  }
+  return ModifiersMatch(want, live_mods, claimed[idx]);
 }
 
 std::atomic<bool> mouse_look_active{true};
+
+std::mutex mapper_mutex;
+MnkPadMapper pad_mapper;  // under mapper_mutex
 
 // ui::VirtualKey follows Windows VK_ numbering; the guest wants USB HID usage
 // page 0x07.
@@ -297,10 +318,29 @@ std::array<PadBind, 24> PadBinds() {
   }};
 }
 
+ClaimedModifiers ClaimedByBinds() {
+  ClaimedModifiers claimed{};
+  for (const PadBind& bind : PadBinds()) {
+    ForEachToken(bind.keys, [&claimed](std::string_view token) {
+      const uint8_t mods = TakeModifiers(token);
+      const uint16_t idx = static_cast<uint16_t>(rex::ui::ParseVirtualKey(token));
+      if (mods && idx > 0 && idx < 256) {
+        claimed[idx] |= mods;
+      }
+    });
+  }
+  return claimed;
+}
+
 }  // namespace
 
 void SetMouseLookActive(bool active) {
   mouse_look_active.store(active, std::memory_order_relaxed);
+}
+
+void SetPadMapper(MnkPadMapper mapper) {
+  std::lock_guard lock(mapper_mutex);
+  pad_mapper = std::move(mapper);
 }
 
 bool IsMouseLookActive() {
@@ -363,23 +403,14 @@ static bool IsPassthroughEnabled() {
   return REXCVAR_GET(mnk_passthrough);
 }
 
-static bool IsBindPressed(const bool (&key_down)[256], const std::string& cvar_val) {
+static bool IsBindPressed(const bool (&key_down)[256], const std::string& cvar_val,
+                          const ClaimedModifiers& claimed) {
   const uint8_t live_mods = LiveModifiers(key_down);
-  std::string_view rest(cvar_val);
-  while (!rest.empty()) {
-    size_t comma = rest.find(',');
-    std::string_view token = rest.substr(0, comma);
-    if (comma == std::string_view::npos) {
-      rest = std::string_view();
-    } else {
-      rest.remove_prefix(comma + 1);
-    }
-    token = TrimSpaces(token);
-    if (!token.empty() && TokenPressed(key_down, token, live_mods)) {
-      return true;
-    }
-  }
-  return false;
+  bool pressed = false;
+  ForEachToken(cvar_val, [&](std::string_view token) {
+    pressed = pressed || TokenPressed(key_down, token, live_mods, claimed);
+  });
+  return pressed;
 }
 
 void MnkInputDriver::EnumerateDevices(std::vector<DeviceInfo>& out) {
@@ -435,12 +466,24 @@ X_RESULT MnkInputDriver::GetDeviceState(DeviceId id, X_INPUT_STATE* out_state) {
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
 
+  MnkPadMapper mapper;
+  {
+    std::lock_guard lock(mapper_mutex);
+    mapper = pad_mapper;
+  }
+
   // Mouse look is opt in. Without this gate, keyboard input alone would hide
-  // and lock the cursor, breaking the ImGui overlays.
-  QueueMouseCaptureUpdate(IsEnabled() && REXCVAR_GET(mnk_mouse) && IsMouseLookActive() &&
-                          has_focus_ && is_active());
+  // and lock the cursor, breaking the ImGui overlays. With an app's mapper the
+  // mapper asks for it (below).
+  if (!mapper) {
+    QueueMouseCaptureUpdate(IsEnabled() && REXCVAR_GET(mnk_mouse) && IsMouseLookActive() &&
+                            has_focus_ && is_active());
+  }
 
   if (!is_active() || !has_focus_) {
+    if (mapper) {
+      QueueMouseCaptureUpdate(false);
+    }
     if (out_state) {
       std::memset(out_state, 0, sizeof(*out_state));
       out_state->packet_number = packet_number_;
@@ -448,63 +491,101 @@ X_RESULT MnkInputDriver::GetDeviceState(DeviceId id, X_INPUT_STATE* out_state) {
     return X_ERROR_SUCCESS;
   }
 
+  if (mapper) {
+    MnkPad pad;
+    {
+      std::lock_guard lock(state_mutex_);
+      const auto now = std::chrono::steady_clock::now();
+      MnkFrame frame;
+      frame.key_down = key_down_;
+      frame.seconds = last_read_ == std::chrono::steady_clock::time_point{}
+                          ? 0.0
+                          : std::chrono::duration<double>(now - last_read_).count();
+      last_read_ = now;
+      frame.mouse_dx = mouse_dx_;
+      frame.mouse_dy = mouse_dy_;
+      frame.mouse_captured = mouse_captured_;
+      mouse_dx_ = 0.0f;
+      mouse_dy_ = 0.0f;
+      pad = mapper(frame);
+      packet_number_++;
+      if (out_state) {
+        out_state->packet_number = packet_number_;
+        out_state->gamepad.buttons = pad.buttons;
+        out_state->gamepad.left_trigger = pad.left_trigger;
+        out_state->gamepad.right_trigger = pad.right_trigger;
+        out_state->gamepad.thumb_lx = pad.thumb_lx;
+        out_state->gamepad.thumb_ly = pad.thumb_ly;
+        out_state->gamepad.thumb_rx = pad.thumb_rx;
+        out_state->gamepad.thumb_ry = pad.thumb_ry;
+      }
+    }
+    // Outside the lock: queuing takes it again.
+    QueueMouseCaptureUpdate(pad.capture_mouse && IsMouseLookActive());
+    return X_ERROR_SUCCESS;
+  }
+
   std::lock_guard lock(state_mutex_);
+  const ClaimedModifiers claimed = ClaimedByBinds();
+  auto pressed = [this, &claimed](const std::string& keys) {
+    return IsBindPressed(key_down_, keys, claimed);
+  };
 
   uint16_t buttons = 0;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_a)))
+  if (pressed(REXCVAR_GET(keybind_a)))
     buttons |= X_INPUT_GAMEPAD_A;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_b)))
+  if (pressed(REXCVAR_GET(keybind_b)))
     buttons |= X_INPUT_GAMEPAD_B;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_x)))
+  if (pressed(REXCVAR_GET(keybind_x)))
     buttons |= X_INPUT_GAMEPAD_X;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_y)))
+  if (pressed(REXCVAR_GET(keybind_y)))
     buttons |= X_INPUT_GAMEPAD_Y;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_left_shoulder)))
+  if (pressed(REXCVAR_GET(keybind_left_shoulder)))
     buttons |= X_INPUT_GAMEPAD_LEFT_SHOULDER;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_right_shoulder)))
+  if (pressed(REXCVAR_GET(keybind_right_shoulder)))
     buttons |= X_INPUT_GAMEPAD_RIGHT_SHOULDER;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_lstick_press)))
+  if (pressed(REXCVAR_GET(keybind_lstick_press)))
     buttons |= X_INPUT_GAMEPAD_LEFT_THUMB;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_rstick_press)))
+  if (pressed(REXCVAR_GET(keybind_rstick_press)))
     buttons |= X_INPUT_GAMEPAD_RIGHT_THUMB;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_back)))
+  if (pressed(REXCVAR_GET(keybind_back)))
     buttons |= X_INPUT_GAMEPAD_BACK;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_start)))
+  if (pressed(REXCVAR_GET(keybind_start)))
     buttons |= X_INPUT_GAMEPAD_START;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_guide)))
+  if (pressed(REXCVAR_GET(keybind_guide)))
     buttons |= X_INPUT_GAMEPAD_GUIDE;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_dpad_up)))
+  if (pressed(REXCVAR_GET(keybind_dpad_up)))
     buttons |= X_INPUT_GAMEPAD_DPAD_UP;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_dpad_down)))
+  if (pressed(REXCVAR_GET(keybind_dpad_down)))
     buttons |= X_INPUT_GAMEPAD_DPAD_DOWN;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_dpad_left)))
+  if (pressed(REXCVAR_GET(keybind_dpad_left)))
     buttons |= X_INPUT_GAMEPAD_DPAD_LEFT;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_dpad_right)))
+  if (pressed(REXCVAR_GET(keybind_dpad_right)))
     buttons |= X_INPUT_GAMEPAD_DPAD_RIGHT;
 
-  uint8_t lt = IsBindPressed(key_down_, REXCVAR_GET(keybind_left_trigger)) ? 0xFF : 0;
-  uint8_t rt = IsBindPressed(key_down_, REXCVAR_GET(keybind_right_trigger)) ? 0xFF : 0;
+  uint8_t lt = pressed(REXCVAR_GET(keybind_left_trigger)) ? 0xFF : 0;
+  uint8_t rt = pressed(REXCVAR_GET(keybind_right_trigger)) ? 0xFF : 0;
 
   int32_t lx = 0;
   int32_t ly = 0;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_lstick_left)))
+  if (pressed(REXCVAR_GET(keybind_lstick_left)))
     lx -= INT16_MAX;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_lstick_right)))
+  if (pressed(REXCVAR_GET(keybind_lstick_right)))
     lx += INT16_MAX;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_lstick_up)))
+  if (pressed(REXCVAR_GET(keybind_lstick_up)))
     ly += INT16_MAX;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_lstick_down)))
+  if (pressed(REXCVAR_GET(keybind_lstick_down)))
     ly -= INT16_MAX;
 
   int32_t rx = 0;
   int32_t ry = 0;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_rstick_left)))
+  if (pressed(REXCVAR_GET(keybind_rstick_left)))
     rx -= INT16_MAX;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_rstick_right)))
+  if (pressed(REXCVAR_GET(keybind_rstick_right)))
     rx += INT16_MAX;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_rstick_up)))
+  if (pressed(REXCVAR_GET(keybind_rstick_up)))
     ry += INT16_MAX;
-  if (IsBindPressed(key_down_, REXCVAR_GET(keybind_rstick_down)))
+  if (pressed(REXCVAR_GET(keybind_rstick_down)))
     ry -= INT16_MAX;
 
   if (REXCVAR_GET(mnk_mouse) && IsMouseLookActive()) {
@@ -606,9 +687,10 @@ void MnkInputDriver::EnqueueRawKeystroke(const rex::ui::KeyEvent& e, bool down) 
 
 void MnkInputDriver::RefreshBoundKeystrokesLocked() {
   const auto binds = PadBinds();
+  const ClaimedModifiers claimed = ClaimedByBinds();
   uint32_t pressed = 0;
   for (size_t i = 0; i < binds.size(); i++) {
-    if (IsBindPressed(key_down_, binds[i].keys)) {
+    if (IsBindPressed(key_down_, binds[i].keys, claimed)) {
       pressed |= uint32_t(1) << i;
     }
   }
