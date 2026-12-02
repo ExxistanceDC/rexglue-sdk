@@ -271,8 +271,11 @@ int XexModule::ApplyPatch(XexModule* module) {
   auto file_format_header = opt_file_format_info();
   assert_not_null(file_format_header);
 
-  // Apply header patch...
-  uint32_t headerpatch_size = patch_header->info.compressed_len + 0xC;
+  // Apply header patch. The delta list runs from `info` to the end of the descriptor and can hold
+  // several entries (e.g. copy moves followed by an LZX delta); sizing it from the first entry
+  // alone silently skipped the rest.
+  uint32_t headerpatch_size =
+      patch_header->size - static_cast<uint32_t>(offsetof(xex2_opt_delta_patch_descriptor, info));
 
   int result_code =
       lzxdelta_apply_patch(&patch_header->info, headerpatch_size,
