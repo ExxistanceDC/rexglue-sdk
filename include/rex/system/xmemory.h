@@ -336,6 +336,13 @@ class PhysicalHeap : public BaseHeap {
   // The access a host page of this view has without a read watch.
   rex::memory::PageAccess UnwatchedHostPageAccess(uint32_t host_page_number) const;
 
+ public:
+  // The host access of the page holding guest virtual address irtual_address of this view, as the
+  // heap's records say (its guest protection, write and read watches).
+  rex::memory::PageAccess ExpectedHostAccess(uint32_t virtual_address) const;
+
+ protected:
+
   // Allocation on these heaps delegates to parent_heap_, whose own reconcile
   // pass takes the global critical region. Acquire whenever this heap or its
   // parent will need it, so the ordering holds even for a heap whose own guest
@@ -613,6 +620,8 @@ class Memory {
   static bool AccessViolationCallbackThunk(
       std::unique_lock<std::recursive_mutex> global_lock_locked_once, void* context,
       void* host_address, bool is_write);
+  // MMIOHandler::WatchQuery: guest physical views only.
+  static bool WatchQueryThunk(void* context, void* host_address, bool is_write, bool* still_protected);
 
   std::filesystem::path file_name_;
   uint32_t system_page_size_ = 0;

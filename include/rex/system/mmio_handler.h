@@ -59,6 +59,15 @@ class MMIOHandler {
                                               void* access_violation_callback_context);
   static MMIOHandler* global_handler();
 
+  // Whether the page at host_address still has the protection that makes this access fault, as the
+  // memory system's own records say (false: not known there). Linux has no cheap query of a page's
+  // protection (QueryProtect reads /proc/self/maps), so a fault's race check asks this first.
+  typedef bool (*WatchQuery)(void* context, void* host_address, bool is_write, bool* still_protected);
+  void SetWatchQuery(WatchQuery query, void* context) {
+    watch_query_ = query;
+    watch_query_context_ = context;
+  }
+
   bool RegisterRange(uint32_t virtual_address, uint32_t mask, uint32_t size, void* context,
                      MMIOReadCallback read_callback, MMIOWriteCallback write_callback);
   MMIORange* LookupRange(uint32_t virtual_address);
@@ -86,6 +95,8 @@ class MMIOHandler {
 
   AccessViolationCallback access_violation_callback_;
   void* access_violation_callback_context_;
+  WatchQuery watch_query_ = nullptr;
+  void* watch_query_context_ = nullptr;
 
   static MMIOHandler* global_handler_;
 

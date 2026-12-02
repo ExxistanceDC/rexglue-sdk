@@ -406,13 +406,22 @@ bool MMIOHandler::ExceptionCallback(arch::Exception* ex) {
     // clears the watch we just hit).
     // Do this under the lock so we don't introduce another race condition.
     auto lock = global_critical_region_.Acquire();
-    memory::PageAccess cur_access;
-    size_t page_length = memory::page_size();
-    memory::QueryProtect(fault_host_address, page_length, cur_access);
-    if (cur_access != memory::PageAccess::kNoAccess &&
-        (!is_write || cur_access != memory::PageAccess::kReadOnly)) {
-      // Another thread has cleared this watch. Abort.
-      return true;
+    // The memory system's records first (cheap); only where they say the watch is gone, or do not
+    // know the page, the host's own answer (on Linux a read of /proc/self/maps, milliseconds with
+    // the guest's many protected runs - once per write-watch fault it held this lock long enough to
+    // stall every guest thread and the GPU thread on the Steam Deck).
+    bool still_protected = false;
+    if (!watch_query_ ||
+        !watch_query_(watch_query_context_, fault_host_address, is_write, &still_protected) ||
+        !still_protected) {
+      memory::PageAccess cur_access;
+      size_t page_length = memory::page_size();
+      memory::QueryProtect(fault_host_address, page_length, cur_access);
+      if (cur_access != memory::PageAccess::kNoAccess &&
+          (!is_write || cur_access != memory::PageAccess::kReadOnly)) {
+        // Another thread has cleared this watch. Abort.
+        return true;
+      }
     }
     // The address is not found within any range, so either a write watch or an
     // actual access violation.

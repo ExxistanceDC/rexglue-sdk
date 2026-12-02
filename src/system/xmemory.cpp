@@ -238,6 +238,7 @@ bool Memory::Initialize() {
     return false;
   }
   REXSYS_DEBUG("Installed MMIO handler for physical address translation");
+  mmio_handler_->SetWatchQuery(WatchQueryThunk, this);
 
   // ?
   uint32_t unk_phys_alloc;
@@ -649,6 +650,25 @@ bool Memory::AccessViolationCallback(std::unique_lock<std::recursive_mutex> glob
   }
 
   return false;
+}
+
+bool Memory::WatchQueryThunk(void* context, void* host_address, bool is_write,
+                             bool* still_protected) {
+  auto* self = static_cast<Memory*>(context);
+  if (reinterpret_cast<size_t>(host_address) < reinterpret_cast<size_t>(self->virtual_membase_) ||
+      reinterpret_cast<size_t>(host_address) >= reinterpret_cast<size_t>(self->physical_membase_)) {
+    return false;
+  }
+  const uint32_t virtual_address = self->HostToGuestVirtual(host_address);
+  const BaseHeap* heap = self->LookupHeap(virtual_address);
+  if (!heap || heap->heap_type() != memory::HeapType::kGuestPhysical) {
+    return false;
+  }
+  const rex::memory::PageAccess access =
+      static_cast<const PhysicalHeap*>(heap)->ExpectedHostAccess(virtual_address);
+  *still_protected = access == rex::memory::PageAccess::kNoAccess ||
+                     (is_write && access == rex::memory::PageAccess::kReadOnly);
+  return true;
 }
 
 bool Memory::AccessViolationCallbackThunk(
@@ -2484,6 +2504,19 @@ bool PhysicalHeap::IsHostPageReadWatched(uint32_t host_page_number) const {
   }
   return (system_page_flags_[host_page_number >> 6].read_watch &
           (uint64_t(1) << (host_page_number & 63))) != 0;
+}
+
+rex::memory::PageAccess PhysicalHeap::ExpectedHostAccess(uint32_t virtual_address) const {
+  if (virtual_address < heap_base_ || virtual_address - heap_base_ >= heap_size_) {
+    return rex::memory::PageAccess::kNoAccess;
+  }
+  // Host pages counted as EnableAccessCallbacks counts them.
+  const uint32_t host_page_number =
+      (virtual_address - heap_base_ + host_address_offset()) / system_page_size_;
+  if (IsHostPageReadWatched(host_page_number)) {
+    return rex::memory::PageAccess::kNoAccess;
+  }
+  return UnwatchedHostPageAccess(host_page_number);
 }
 
 rex::memory::PageAccess PhysicalHeap::UnwatchedHostPageAccess(uint32_t host_page_number) const {
