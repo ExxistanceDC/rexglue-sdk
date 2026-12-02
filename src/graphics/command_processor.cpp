@@ -28,6 +28,7 @@
 #include <rex/chrono/clock.h>
 #include <rex/graphics/command_processor.h>
 #include <rex/graphics/flags.h>
+#include <rex/graphics/gpu_writes.h>
 #include <rex/graphics/graphics_system.h>
 #include <rex/graphics/pipeline/texture/cache.h>
 #include <rex/graphics/pipeline/texture/info.h>
@@ -267,6 +268,7 @@ void CommandProcessor::WorkerThreadMain() {
       memory_->ProvidePhysicalMemory(read_ptr_writeback_ptr_, 4);
       memory::store_and_swap<uint32_t>(memory_->TranslatePhysical(read_ptr_writeback_ptr_),
                                        read_ptr_index_);
+      GpuWrites().Notify();
     }
 
     // FIXME: We're supposed to process the WAIT_UNTIL register at this point,
@@ -399,6 +401,7 @@ void CommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
       uint32_t mem_addr = scratch_addr + (scratch_reg * 4);
       memory_->ProvidePhysicalMemory(mem_addr, 4);
       memory::store_and_swap<uint32_t>(memory_->TranslatePhysical(mem_addr), value);
+      GpuWrites().Notify();
     }
   } else {
     switch (index) {
@@ -1464,6 +1467,7 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
   reg_val = GpuSwap(reg_val, endianness);
   memory_->ProvidePhysicalMemory(mem_addr, 4);
   memory::store(memory_->TranslatePhysical(mem_addr), reg_val);
+  GpuWrites().Notify();
 
   return true;
 }
@@ -1481,6 +1485,7 @@ bool CommandProcessor::ExecutePacketType3_MEM_WRITE(memory::RingBuffer* reader, 
     memory::store(memory_->TranslatePhysical(addr), write_data);
     write_addr += 4;
   }
+  GpuWrites().Notify();
 
   return true;
 }
@@ -1542,6 +1547,7 @@ bool CommandProcessor::ExecutePacketType3_COND_WRITE(memory::RingBuffer* reader,
       write_data = GpuSwap(write_data, endianness);
       memory_->ProvidePhysicalMemory(write_reg_addr, 4);
       memory::store(memory_->TranslatePhysical(write_reg_addr), write_data);
+      GpuWrites().Notify();
     } else {
       // Register.
       WriteRegister(write_reg_addr, write_data);
@@ -1588,6 +1594,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
   data_value = GpuSwap(data_value, endianness);
   memory_->ProvidePhysicalMemory(address, 4);
   memory::store(memory_->TranslatePhysical(address), data_value);
+  GpuWrites().Notify();
   return true;
 }
 
@@ -1617,6 +1624,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
   memory_->ProvidePhysicalMemory(address, sizeof(extents));
   memory::copy_and_swap_16_unaligned(memory_->TranslatePhysical(address), extents,
                                      rex::countof(extents));
+  GpuWrites().Notify();
   return true;
 }
 
@@ -1654,6 +1662,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
       pSampleCounts->ZPass_A = fake_sample_count;
       pSampleCounts->Total_A = fake_sample_count;
     }
+    GpuWrites().Notify();
   }
 
   return true;

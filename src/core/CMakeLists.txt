@@ -21,6 +21,7 @@ add_library(rexcore OBJECT
     timer_queue.cpp
     utf8.cpp
     vec128.cpp
+    wake_counter.cpp
 )
 add_library(rex::core ALIAS rexcore)
 
@@ -85,6 +86,12 @@ target_sources(rexcore PRIVATE
     ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/texture/extent.cpp
     ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/texture/util.cpp
     ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/texture/conversion.cpp
+)
+
+# The wake counter of the GPU side's writes to guest memory: notified by the rexgpu-xenos plugin,
+# waited on by the app's hooks, so one instance here in rexruntime.
+target_sources(rexcore PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/graphics/gpu_writes.cpp
 )
 
 # Xenos register and shader layer: register definitions, microcode parsing and analysis, the DXBC
