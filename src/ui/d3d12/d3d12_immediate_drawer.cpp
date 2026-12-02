@@ -25,6 +25,7 @@ namespace rex::ui::d3d12 {
 
 // Generated with `xb buildshaders`.
 namespace shaders {
+#include "../shaders/bytecode/d3d12_5_1/immediate_hdr10_ps.h"
 #include "../shaders/bytecode/d3d12_5_1/immediate_ps.h"
 #include "../shaders/bytecode/d3d12_5_1/immediate_vs.h"
 }  // namespace shaders
@@ -98,12 +99,13 @@ bool D3D12ImmediateDrawer::Initialize() {
     root_parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
   }
   {
+    // The coordinate space (vertex shader), and the HDR10 pixel shader's UI white.
     auto& root_parameter = root_parameters[size_t(RootParameter::kCoordinateSpaceSizeInv)];
     root_parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     root_parameter.Constants.ShaderRegister = 0;
     root_parameter.Constants.RegisterSpace = 0;
-    root_parameter.Constants.Num32BitValues = 2;
-    root_parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+    root_parameter.Constants.Num32BitValues = 3;
+    root_parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
   }
   D3D12_ROOT_SIGNATURE_DESC root_signature_desc;
   root_signature_desc.NumParameters = UINT(RootParameter::kCount);
@@ -163,6 +165,22 @@ bool D3D12ImmediateDrawer::Initialize() {
   pipeline_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
   if (FAILED(device->CreateGraphicsPipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline_line_)))) {
     REXLOG_ERROR("D3D12ImmediateDrawer: Failed to create the line pipeline");
+    return false;
+  }
+  // HDR10 swap chains.
+  pipeline_desc.PS.pShaderBytecode = shaders::immediate_hdr10_ps;
+  pipeline_desc.PS.BytecodeLength = sizeof(shaders::immediate_hdr10_ps);
+  pipeline_desc.RTVFormats[0] = D3D12Presenter::kSwapChainFormatHdr10;
+  pipeline_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+  if (FAILED(device->CreateGraphicsPipelineState(&pipeline_desc,
+                                                 IID_PPV_ARGS(&pipeline_triangle_hdr10_)))) {
+    REXLOG_ERROR("D3D12ImmediateDrawer: Failed to create the HDR10 triangle pipeline");
+    return false;
+  }
+  pipeline_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
+  if (FAILED(device->CreateGraphicsPipelineState(&pipeline_desc,
+                                                 IID_PPV_ARGS(&pipeline_line_hdr10_)))) {
+    REXLOG_ERROR("D3D12ImmediateDrawer: Failed to create the HDR10 line pipeline");
     return false;
   }
 
@@ -373,10 +391,13 @@ void D3D12ImmediateDrawer::Begin(UIDrawContext& ui_draw_context, float coordinat
   command_list->RSSetViewports(1, &viewport);
 
   command_list->SetGraphicsRootSignature(root_signature_.Get());
-  float coordinate_space_size_inv[2];
+  // The coordinate space, and on an HDR10 swap chain the UI's white (nits / 10000).
+  hdr10_ = d3d12_ui_draw_context.hdr10();
+  float coordinate_space_size_inv[3];
   coordinate_space_size_inv[0] = 1.0f / coordinate_space_width;
   coordinate_space_size_inv[1] = 1.0f / coordinate_space_height;
-  command_list->SetGraphicsRoot32BitConstants(UINT(RootParameter::kCoordinateSpaceSizeInv), 2,
+  coordinate_space_size_inv[2] = d3d12_ui_draw_context.hdr10_white_nits() / 10000.0f;
+  command_list->SetGraphicsRoot32BitConstants(UINT(RootParameter::kCoordinateSpaceSizeInv), 3,
                                               coordinate_space_size_inv, 0);
 
   current_scissor_.left = 0;
@@ -536,11 +557,11 @@ void D3D12ImmediateDrawer::Draw(const ImmediateDraw& draw) {
   switch (draw.primitive_type) {
     case ImmediatePrimitiveType::kLines:
       primitive_topology = D3D_PRIMITIVE_TOPOLOGY_LINELIST;
-      pipeline = pipeline_line_.Get();
+      pipeline = hdr10_ ? pipeline_line_hdr10_.Get() : pipeline_line_.Get();
       break;
     case ImmediatePrimitiveType::kTriangles:
       primitive_topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
-      pipeline = pipeline_triangle_.Get();
+      pipeline = hdr10_ ? pipeline_triangle_hdr10_.Get() : pipeline_triangle_.Get();
       break;
     default:
       assert_unhandled_case(draw.primitive_type);

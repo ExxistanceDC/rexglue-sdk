@@ -2029,7 +2029,8 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
   const bool queue = from_observer && observer_source.interpolated_more[0] && delay.count();
   SwapImage image = {nullptr,          swap_texture_srv_desc, frontbuffer_format,
                      guest_output_width, guest_output_height,   display_width,
-                     display_height,     false,                 {}};
+                     display_height,     false,                 {},
+                     from_observer && observer_source.hdr10};
   std::chrono::steady_clock::time_point next_present{};
   for (ID3D12Resource* source : sources) {
     if (!source) continue;
@@ -2068,12 +2069,48 @@ bool D3D12CommandProcessor::RefreshSwapImage(const SwapImage& image) {
   const uint32_t guest_output_width = image.guest_width, guest_output_height = image.guest_height;
   ID3D12Resource* const source = image.source;
   const bool frame_end = image.frame_end;
+  const bool hdr10 = image.hdr10;
   return presenter->RefreshGuestOutput(
       guest_output_width, guest_output_height, image.display_width, image.display_height,
-      [this, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource = source,
-       guest_output_width, guest_output_height, frame_end](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
+      [this, presenter, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource = source,
+       guest_output_width, guest_output_height, frame_end,
+       hdr10](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
         const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
         ID3D12Device* device = provider.GetDevice();
+
+        // An observer's HDR10 image (GpuSwapSource::hdr10): the final signal already, in the guest
+        // output's format - copied in, without the gamma ramp or FXAA (both are for the guest's
+        // SDR frontbuffer).
+        if (hdr10) {
+          presenter->SetGuestOutputHdr10FromRefresher(true);
+          context.SetIs8bpc(false);
+          ID3D12Resource* guest_output_resource =
+              static_cast<ui::d3d12::D3D12Presenter::D3D12GuestOutputRefreshContext&>(context)
+                  .resource_uav_capable();
+          constexpr D3D12_RESOURCE_STATES kSourceState =
+              D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
+              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+          PushTransitionBarrier(swap_texture_resource, kSourceState,
+                                D3D12_RESOURCE_STATE_COPY_SOURCE);
+          PushTransitionBarrier(guest_output_resource,
+                                ui::d3d12::D3D12Presenter::kGuestOutputInternalState,
+                                D3D12_RESOURCE_STATE_COPY_DEST);
+          SubmitBarriers();
+          D3D12_TEXTURE_COPY_LOCATION dest = {};
+          dest.pResource = guest_output_resource;
+          dest.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+          D3D12_TEXTURE_COPY_LOCATION copy_source = dest;
+          copy_source.pResource = swap_texture_resource;
+          const D3D12_BOX box = {0, 0, 0, guest_output_width, guest_output_height, 1};
+          deferred_command_list_.D3DCopyTextureRegion(&dest, 0, 0, 0, &copy_source, &box);
+          PushTransitionBarrier(swap_texture_resource, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                                kSourceState);
+          PushTransitionBarrier(guest_output_resource, D3D12_RESOURCE_STATE_COPY_DEST,
+                                ui::d3d12::D3D12Presenter::kGuestOutputInternalState);
+          SubmitBarriers();
+          EndSubmission(frame_end);
+          return true;
+        }
 
         SwapPostEffect swap_post_effect = GetActualSwapPostEffect();
         bool use_fxaa = swap_post_effect == SwapPostEffect::kFxaa ||

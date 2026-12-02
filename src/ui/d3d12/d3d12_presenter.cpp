@@ -349,12 +349,31 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_sur
   uint32_t new_swap_chain_height =
       std::min(new_surface_height, uint32_t(D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION));
 
+  // HDR10 (SetGuestOutputHdr10FromRefresher): the format and colour space the guest output asks
+  // for; a change resizes the buffers into the other format. A swap chain that cannot take the
+  // HDR10 colour space stays SDR (PaintAndPresentImpl does not ask again for a while).
+  bool hdr10 = hdr10_wanted_.load(std::memory_order_relaxed) && !Hdr10RecentlyFailed();
+  auto format_of = [](bool hdr10) { return hdr10 ? kSwapChainFormatHdr10 : kSwapChainFormat; };
+  // The current swap chain's buffers in `hdr10`'s format and colour space, else SDR's.
+  auto resize = [&](bool hdr10_now) {
+    if (FAILED(paint_context_.swap_chain->ResizeBuffers(
+            0, UINT(new_swap_chain_width), UINT(new_swap_chain_height), format_of(hdr10_now),
+            paint_context_.swap_chain_allows_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0))) {
+      return false;
+    }
+    if (paint_context_.swap_chain_hdr10 == hdr10_now) return true;
+    if (!SetSwapChainColorSpace(hdr10_now)) return false;
+    paint_context_.swap_chain_hdr10 = hdr10_now;
+    return true;
+  };
+
   // ConnectOrReconnectPaintingToSurfaceFromUIThread may be called only for the
   // surface of the current swap chain or when the old swap chain has already
   // been destroyed, if the surface is the same, try resizing.
   if (paint_context_.swap_chain) {
     if (was_paintable && paint_context_.swap_chain_width == new_swap_chain_width &&
-        paint_context_.swap_chain_height == new_swap_chain_height) {
+        paint_context_.swap_chain_height == new_swap_chain_height &&
+        paint_context_.swap_chain_hdr10 == hdr10) {
       is_vsync_implicit_out = false;
       return SurfacePaintConnectResult::kSuccessUnchanged;
     }
@@ -366,9 +385,12 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_sur
          paint_context_.swap_chain_buffers) {
       swap_chain_buffer_ref.Reset();
     }
-    bool swap_chain_resized = SUCCEEDED(paint_context_.swap_chain->ResizeBuffers(
-        0, UINT(new_swap_chain_width), UINT(new_swap_chain_height), DXGI_FORMAT_UNKNOWN,
-        paint_context_.swap_chain_allows_tearing ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0));
+    bool swap_chain_resized = resize(hdr10);
+    if (!swap_chain_resized && hdr10) {
+      NoteHdr10Failure();
+      hdr10 = false;
+      swap_chain_resized = resize(false);
+    }
     if (swap_chain_resized) {
       for (uint32_t i = 0; i < PaintContext::kSwapChainBufferCount; ++i) {
         if (FAILED(paint_context_.swap_chain->GetBuffer(
@@ -395,7 +417,7 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_sur
     DXGI_SWAP_CHAIN_DESC1 swap_chain_desc;
     swap_chain_desc.Width = UINT(new_swap_chain_width);
     swap_chain_desc.Height = UINT(new_swap_chain_height);
-    swap_chain_desc.Format = kSwapChainFormat;
+    swap_chain_desc.Format = format_of(hdr10);
     swap_chain_desc.Stereo = FALSE;
     swap_chain_desc.SampleDesc.Count = 1;
     swap_chain_desc.SampleDesc.Quality = 0;
@@ -455,6 +477,20 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_sur
     paint_context_.swap_chain_height = new_swap_chain_height;
     paint_context_.swap_chain_allows_tearing =
         (swap_chain_desc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0;
+    // A new swap chain is in the sRGB colour space.
+    paint_context_.swap_chain_hdr10 = false;
+    if (hdr10) {
+      if (SetSwapChainColorSpace(true)) {
+        paint_context_.swap_chain_hdr10 = true;
+      } else {
+        NoteHdr10Failure();
+        hdr10 = false;
+        if (!resize(false)) {
+          paint_context_.DestroySwapChain();
+          return SurfacePaintConnectResult::kFailure;
+        }
+      }
+    }
     for (uint32_t i = 0; i < PaintContext::kSwapChainBufferCount; ++i) {
       if (FAILED(paint_context_.swap_chain->GetBuffer(
               i, IID_PPV_ARGS(&paint_context_.swap_chain_buffers[i])))) {
@@ -477,14 +513,39 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_sur
   rtv_desc.Texture2D.PlaneSlice = 0;
   for (uint32_t i = 0; i < PaintContext::kSwapChainBufferCount; ++i) {
     ID3D12Resource* swap_chain_buffer = paint_context_.swap_chain_buffers[i].Get();
-    rtv_desc.Format = kSwapChainFormat;
+    rtv_desc.Format = format_of(paint_context_.swap_chain_hdr10);
     device->CreateRenderTargetView(
         swap_chain_buffer, &rtv_desc,
         provider_.OffsetRTVDescriptor(rtv_heap_start, PaintContext::kRTVIndexSwapChainBuffer0 + i));
   }
+  if (swap_chain_hdr10_.exchange(paint_context_.swap_chain_hdr10, std::memory_order_relaxed) !=
+      paint_context_.swap_chain_hdr10) {
+    REXLOG_INFO("D3D12Presenter: swap chain {}x{} now {}", paint_context_.swap_chain_width,
+                paint_context_.swap_chain_height,
+                paint_context_.swap_chain_hdr10
+                    ? "HDR10 (R10G10B10A2, BT.2020 PQ: DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)"
+                    : "SDR (B8G8R8A8, sRGB: DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709)");
+  }
 
   is_vsync_implicit_out = false;
   return SurfacePaintConnectResult::kSuccess;
+}
+
+bool D3D12Presenter::SetSwapChainColorSpace(bool hdr10) {
+  const DXGI_COLOR_SPACE_TYPE color_space =
+      hdr10 ? kSwapChainColorSpaceHdr10 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+  UINT support = 0;
+  if (FAILED(paint_context_.swap_chain->CheckColorSpaceSupport(color_space, &support)) ||
+      !(support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT)) {
+    REXLOG_WARN("D3D12Presenter: the swap chain cannot present in the {} colour space",
+                hdr10 ? "HDR10" : "sRGB");
+    return false;
+  }
+  if (FAILED(paint_context_.swap_chain->SetColorSpace1(color_space))) {
+    REXLOG_WARN("D3D12Presenter: setting the {} colour space failed", hdr10 ? "HDR10" : "sRGB");
+    return false;
+  }
+  return true;
 }
 
 void D3D12Presenter::DisconnectPaintingFromSurfaceFromUIThreadImpl() {
@@ -555,6 +616,7 @@ void D3D12Presenter::PaintContext::DestroySwapChain() {
   }
   swap_chain.Reset();
   swap_chain_allows_tearing = false;
+  swap_chain_hdr10 = false;
   swap_chain_height = 0;
   swap_chain_width = 0;
 }
@@ -606,6 +668,22 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(bool execute_ui_drawe
     // (and multiple threads can't paint the main target at the same time).
   }
 
+  // HDR10: an image in the other mode than the swap chain's is painted after the UI thread has
+  // reconnected with the swap chain in its mode (one frame is not shown). An HDR10 image goes onto
+  // an SDR swap chain only for a while after one refused HDR10.
+  if (guest_output_resource) {
+    const bool hdr10 = guest_output_properties.hdr10 && !Hdr10RecentlyFailed();
+    if (hdr10 != paint_context_.swap_chain_hdr10) {
+      hdr10_wanted_.store(hdr10, std::memory_order_relaxed);
+      command_list->Close();
+      return PaintResult::kNotPresentedConnectionOutdated;
+    }
+  }
+
+  // The final effect's pipelines write the swap chain's format.
+  const auto& final_pipelines = paint_context_.swap_chain_hdr10
+                                    ? guest_output_paint_final_pipelines_hdr10_
+                                    : guest_output_paint_final_pipelines_;
   if (guest_output_resource) {
     GuestOutputPaintFlow guest_output_flow = GetGuestOutputPaintFlow(
         guest_output_properties, paint_context_.swap_chain_width, paint_context_.swap_chain_height,
@@ -615,7 +693,7 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(bool execute_ui_drawe
     // Check if all guest output paint effects are supported by the
     // implementation.
     if (guest_output_flow.effect_count) {
-      if (!guest_output_paint_final_pipelines_[size_t(
+      if (!final_pipelines[size_t(
               guest_output_flow.effects[guest_output_flow.effect_count - 1])]) {
         guest_output_flow.effect_count = 0;
       }
@@ -920,7 +998,7 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(bool execute_ui_drawe
           command_list->RSSetScissorRects(1, &scissor);
 
           command_list->SetPipelineState(
-              is_final_effect ? guest_output_paint_final_pipelines_[size_t(effect)].Get()
+              is_final_effect ? final_pipelines[size_t(effect)].Get()
                               : guest_output_paint_intermediate_pipelines_[size_t(effect)].Get());
           GuestOutputPaintRootSignatureIndex guest_output_paint_root_signature_index =
               GetGuestOutputPaintRootSignatureIndex(effect);
@@ -1130,7 +1208,8 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(bool execute_ui_drawe
     D3D12UIDrawContext ui_draw_context(*this, paint_context_.swap_chain_width,
                                        paint_context_.swap_chain_height, command_list,
                                        ui_submission_tracker_.GetCurrentSubmission(),
-                                       ui_submission_tracker_.GetCompletedSubmission());
+                                       ui_submission_tracker_.GetCompletedSubmission(),
+                                       paint_context_.swap_chain_hdr10, hdr10_ui_white_nits());
     ExecuteUIDrawersFromUIThread(ui_draw_context);
   }
 
@@ -1453,6 +1532,17 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
         REXLOG_ERROR(
             "D3D12Presenter: Failed to create the guest output painting "
             "pipeline for effect {} writing to a swap chain buffer",
+            i);
+        return false;
+      }
+      // HDR10: the same into the HDR10 swap chain (the PQ signal is sampled and written as it is).
+      guest_output_paint_pipeline_desc.RTVFormats[0] = kSwapChainFormatHdr10;
+      if (FAILED(device->CreateGraphicsPipelineState(
+              &guest_output_paint_pipeline_desc,
+              IID_PPV_ARGS(&guest_output_paint_final_pipelines_hdr10_[i])))) {
+        REXLOG_ERROR(
+            "D3D12Presenter: Failed to create the guest output painting "
+            "pipeline for effect {} writing to an HDR10 swap chain buffer",
             i);
         return false;
       }

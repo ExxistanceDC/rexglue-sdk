@@ -12,6 +12,8 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <memory>
 #include <utility>
 
@@ -27,20 +29,29 @@ class D3D12UIDrawContext final : public UIDrawContext {
  public:
   D3D12UIDrawContext(Presenter& presenter, uint32_t render_target_width,
                      uint32_t render_target_height, ID3D12GraphicsCommandList* command_list,
-                     UINT64 submission_index_current, UINT64 submission_index_completed)
+                     UINT64 submission_index_current, UINT64 submission_index_completed,
+                     bool hdr10 = false, float hdr10_white_nits = 203.0f)
       : UIDrawContext(presenter, render_target_width, render_target_height),
         command_list_(command_list),
         submission_index_current_(submission_index_current),
-        submission_index_completed_(submission_index_completed) {}
+        submission_index_completed_(submission_index_completed),
+        hdr10_(hdr10),
+        hdr10_white_nits_(hdr10_white_nits) {}
 
   ID3D12GraphicsCommandList* command_list() const { return command_list_.Get(); }
   UINT64 submission_index_current() const { return submission_index_current_; }
   UINT64 submission_index_completed() const { return submission_index_completed_; }
+  // The render target is an HDR10 swap chain buffer (D3D12Presenter::kSwapChainFormatHdr10, PQ):
+  // UI colours are drawn at hdr10_white_nits.
+  bool hdr10() const { return hdr10_; }
+  float hdr10_white_nits() const { return hdr10_white_nits_; }
 
  private:
   Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> command_list_;
   UINT64 submission_index_current_;
   UINT64 submission_index_completed_;
+  bool hdr10_;
+  float hdr10_white_nits_;
 };
 
 class D3D12Presenter final : public Presenter {
@@ -53,6 +64,11 @@ class D3D12Presenter final : public Presenter {
 
   // The format used internally by Windows composition.
   static constexpr DXGI_FORMAT kSwapChainFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
+  // HDR10 output (Presenter::SetGuestOutputHdr10FromRefresher): the guest output holds the PQ
+  // signal in its own 10-bit format, painted onto a swap chain of this format in this colour space.
+  static constexpr DXGI_FORMAT kSwapChainFormatHdr10 = DXGI_FORMAT_R10G10B10A2_UNORM;
+  static constexpr DXGI_COLOR_SPACE_TYPE kSwapChainColorSpaceHdr10 =
+      DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
 
   // The callback must use the main direct queue of the provider.
   class D3D12GuestOutputRefreshContext final : public GuestOutputRefreshContext {
@@ -251,6 +267,8 @@ class D3D12Presenter final : public Presenter {
     uint32_t swap_chain_width = 0;
     uint32_t swap_chain_height = 0;
     bool swap_chain_allows_tearing = false;
+    // kSwapChainFormatHdr10 in kSwapChainColorSpaceHdr10, else kSwapChainFormat (sRGB).
+    bool swap_chain_hdr10 = false;
     Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_chain;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, kSwapChainBufferCount> swap_chain_buffers;
   };
@@ -289,6 +307,25 @@ class D3D12Presenter final : public Presenter {
       guest_output_paint_intermediate_pipelines_;
   std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, size_t(GuestOutputPaintEffect::kCount)>
       guest_output_paint_final_pipelines_;
+  // The same writing to an HDR10 swap chain (kSwapChainFormatHdr10).
+  std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, size_t(GuestOutputPaintEffect::kCount)>
+      guest_output_paint_final_pipelines_hdr10_;
+  // The swap chain in the colour space of `hdr10` (false if it cannot present in it).
+  bool SetSwapChainColorSpace(bool hdr10);
+  // A swap chain refused the HDR10 colour space (the display is SDR after all): HDR10 guest
+  // output is painted onto an SDR swap chain for a few seconds before it is tried again. Any
+  // thread.
+  std::atomic<int64_t> hdr10_failed_at_{0};  // steady_clock ticks, 0: never
+  void NoteHdr10Failure() {
+    hdr10_failed_at_.store(std::chrono::steady_clock::now().time_since_epoch().count(),
+                           std::memory_order_relaxed);
+  }
+  bool Hdr10RecentlyFailed() const {
+    const int64_t at = hdr10_failed_at_.load(std::memory_order_relaxed);
+    return at && std::chrono::steady_clock::now().time_since_epoch() -
+                         std::chrono::steady_clock::duration(at) <
+                     std::chrono::seconds(5);
+  }
 
   // The first is the refresher submission tracker fence value at which the
   // guest output texture was last refreshed, the second is the reference to the

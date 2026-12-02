@@ -402,6 +402,20 @@ class Presenter {
     present_next_at_ = at.time_since_epoch().count();
   }
 
+  // HDR10 output. Called by a RefreshGuestOutput refresher: the image it writes is an HDR10 signal
+  // (BT.2020, PQ; the guest output's 10-bit format), which is painted onto an HDR10 swap chain - the
+  // swap chain changes format and colour space when the images do (a frame is dropped at the
+  // switch). Not called: SDR, as before.
+  void SetGuestOutputHdr10FromRefresher(bool hdr10) {
+    guest_output_properties_[guest_output_mailbox_writable_].hdr10 = hdr10;
+  }
+  // Whether the swap chain is in HDR10 now (any thread; for logs and tests).
+  bool IsSwapChainHdr10() const { return swap_chain_hdr10_.load(std::memory_order_relaxed); }
+  // On an HDR10 swap chain, the brightness of the UI drawers' white (overlays, notifications), in
+  // nits: SDR UI colours are shown at this level (any thread; default 203, ITU-R BT.2408's).
+  void SetHdr10UiWhiteNits(float nits) { hdr10_ui_white_nits_.store(nits, std::memory_order_relaxed); }
+  float hdr10_ui_white_nits() const { return hdr10_ui_white_nits_.load(std::memory_order_relaxed); }
+
  protected:
   // Ends the thread of PresentNextAt (an image still waiting is not presented). Derived presenters
   // call it first in their destructors, before what painting uses is destroyed.
@@ -442,6 +456,9 @@ class Presenter {
     uint32_t display_aspect_ratio_x;
     uint32_t display_aspect_ratio_y;
     bool is_8bpc;
+    // The image is an HDR10 signal (SetGuestOutputHdr10FromRefresher): painted onto an HDR10
+    // swap chain.
+    bool hdr10;
 
     GuestOutputProperties() { SetToInactive(); }
 
@@ -456,6 +473,7 @@ class Presenter {
       display_aspect_ratio_x = 0;
       display_aspect_ratio_y = 0;
       is_8bpc = false;
+      hdr10 = false;
     }
   };
 
@@ -970,6 +988,16 @@ class Presenter {
 
   // Successful presents (PaintAndPresent), see present_count().
   std::atomic<uint64_t> present_count_{0};
+  // HDR10 (SetGuestOutputHdr10FromRefresher): the UI white level.
+  std::atomic<float> hdr10_ui_white_nits_{203.0f};
+
+ protected:
+  // HDR10: the mode the guest output last painted asked for (the implementation reconnects to the
+  // surface with it), and the swap chain's (set by the implementation).
+  std::atomic<bool> hdr10_wanted_{false};
+  std::atomic<bool> swap_chain_hdr10_{false};
+
+ private:
   std::atomic<bool> keep_next_present_queued_{false};
   // PresentNextAt: the time asked for the next refresh (steady_clock ticks, 0: none; guest output
   // thread only), and the image waiting for its time (0: none) with the thread presenting it.

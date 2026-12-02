@@ -232,6 +232,8 @@ class D3D12CommandProcessor : public CommandProcessor {
     uint32_t guest_width, guest_height, display_width, display_height;
     bool frame_end;
     std::chrono::steady_clock::time_point at;
+    // An observer's HDR10 image (GpuSwapSource::hdr10): copied as it is, no gamma ramp or FXAA.
+    bool hdr10 = false;
   };
   // Refreshes the presenter's guest output from `image` (gamma, FXAA) and presents it.
   bool RefreshSwapImage(const SwapImage& image);

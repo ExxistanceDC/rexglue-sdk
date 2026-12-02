@@ -95,6 +95,12 @@ struct GpuSwapInfo {
   uint32_t register_count = 0;
   // Guest memory of that texture's base level, as the texture cache would load it.
   GpuMemoryRange frontbuffer_texture;
+  // The gamma ramps the guest set (the backends apply one when presenting): 128 PWL entries of
+  // red, green, blue reg::DC_LUT_PWL_DATA (base in bits 0-15, delta in 16-31; for 2_10_10_10
+  // frontbuffers), and the 256-entry reg::DC_LUT_30_COLOR table (for 8_8_8_8 ones). Null when the
+  // backend does not say.
+  const uint32_t* gamma_ramp_pwl = nullptr;
+  const uint32_t* gamma_ramp_table = nullptr;
 };
 
 // A frame an observer rendered itself, for the backend to present instead of its own frontbuffer.
@@ -126,6 +132,13 @@ struct GpuSwapSource {
   // observer's own waits (IGraphicsSystem::PresentDueSwapImages). For presents the display does
   // not space (vsync off); 0: at once (several in-between images need it).
   uint64_t interpolated_frame_delay_ns = 0;
+  // HDR10 output: the images (`resource` and the in-between ones) hold the final signal for an
+  // HDR10 display - BT.2020 primaries, SMPTE ST 2084 (PQ) encoded, red in the lowest bits of
+  // DXGI_FORMAT_R10G10B10A2_UNORM (srv_mapping is not applied) - in the state
+  // NON_PIXEL_SHADER_RESOURCE | PIXEL_SHADER_RESOURCE, and are copied as they are (no gamma ramp)
+  // onto a swap chain in that format and colour space. false: SDR, the guest's frontbuffer through
+  // its gamma ramp.
+  bool hdr10 = false;
 };
 
 // Receives, in command-stream order, what a GPU plugin's command processor executes: for tools and

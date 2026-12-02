@@ -663,6 +663,7 @@ bool Presenter::RefreshGuestOutput(
   writable_properties.display_aspect_ratio_x = display_aspect_ratio_x;
   writable_properties.display_aspect_ratio_y = display_aspect_ratio_y;
   writable_properties.is_8bpc = false;
+  writable_properties.hdr10 = false;  // SetGuestOutputHdr10FromRefresher
   bool is_active = writable_properties.IsActive();
   if (is_active) {
     if (!RefreshGuestOutputImpl(guest_output_mailbox_writable_, frontbuffer_width,
@@ -1271,7 +1272,8 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
 
   assert_not_zero(flow.effect_count);
 
-  if (config.GetDither()) {
+  // Dithering is for an 8bpc swap chain: an HDR10 one gets the 10-bit signal as it is.
+  if (config.GetDither() && !properties.hdr10) {
     // Dithering must be applied only to the final effect since resampling and
     // sharpening filters may considering the dithering noise features and
     // amplify it.

@@ -1242,6 +1242,10 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
                                        &swap.frontbuffer_texture.address,
                                        &swap.frontbuffer_texture.length, &mips_address,
                                        &mips_length);
+    static_assert(sizeof(reg::DC_LUT_PWL_DATA) == sizeof(uint32_t) &&
+                  sizeof(reg::DC_LUT_30_COLOR) == sizeof(uint32_t));
+    swap.gamma_ramp_pwl = &gamma_ramp_pwl_rgb_[0][0].value;
+    swap.gamma_ramp_table = &gamma_ramp_256_entry_table_[0].value;
     NotifyObservers([&](system::IGpuObserver& o) { o.OnSwap(swap); });
   }
   IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
