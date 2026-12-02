@@ -66,12 +66,23 @@ class InputSystem : public system::IInputSystem {
   /// buttons held then stay masked until released, as with the UI blockers.
   void SetGuestDeviceFilter(std::function<bool(const DeviceInfo&)> filter);
 
+  /// While set, the A and B buttons of the devices `swap` accepts trade places before anyone reads
+  /// them - the guest, its keystrokes and GetStateForUI alike (a Nintendo pad's confirm on its
+  /// right-hand button). Asked per device on every read, so it may change its answer at any time;
+  /// an empty function clears it.
+  void SetFaceButtonSwap(std::function<bool(const DeviceInfo&)> swap);
+
   bool GetVibrationEnabled() const;
   void ToggleVibration();
 
   std::bitset<kMaxGuestUsers> GetConnectedUsers() const { return connected_users_; }
   /// Guest user whose device most recently produced a button press.
   uint32_t GetLastUsedUser() const { return last_used_user_; }
+
+  /// The device that speaks for a guest user: the one that last produced real input, else the
+  /// user's first device (as GetState chooses). False when the user has none. The device list is
+  /// the one the last query saw; it does not enumerate the drivers again.
+  bool ActiveDevice(uint32_t user_index, DeviceInfo* out_info);
 
  private:
   using JoystickValue = std::pair<uint16_t, uint16_t>;
@@ -112,6 +123,8 @@ class InputSystem : public system::IInputSystem {
 
   std::atomic<int> ui_input_blockers_{0};
   std::function<bool(const DeviceInfo&)> guest_device_filter_;  // under mutex_
+  std::function<bool(const DeviceInfo&)> face_button_swap_;     // under mutex_
+  bool SwapsFaceButtons(DeviceId id) const;
   // Masked out per user until the guest sees them released.
   std::array<uint16_t, kMaxGuestUsers> consumed_buttons_ = {};
 

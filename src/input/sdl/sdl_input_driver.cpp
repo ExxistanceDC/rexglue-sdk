@@ -153,6 +153,35 @@ uint8_t GamepadSubType(SDL_Gamepad* gamepad) {
                                 SDL_GetGamepadName(gamepad));
 }
 
+PadType PadTypeOf(SDL_GamepadType type) {
+  switch (type) {
+    case SDL_GAMEPAD_TYPE_STANDARD:
+      return PadType::kStandard;
+    case SDL_GAMEPAD_TYPE_XBOX360:
+      return PadType::kXbox360;
+    case SDL_GAMEPAD_TYPE_XBOXONE:
+      return PadType::kXboxOne;
+    case SDL_GAMEPAD_TYPE_PS3:
+      return PadType::kPS3;
+    case SDL_GAMEPAD_TYPE_PS4:
+      return PadType::kPS4;
+    case SDL_GAMEPAD_TYPE_PS5:
+      return PadType::kPS5;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+      return PadType::kSwitchPro;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+      return PadType::kSwitchJoyConLeft;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+      return PadType::kSwitchJoyConRight;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+      return PadType::kSwitchJoyConPair;
+    case SDL_GAMEPAD_TYPE_GAMECUBE:
+      return PadType::kGameCube;
+    default:
+      return PadType::kUnknown;
+  }
+}
+
 }  // namespace
 
 SDLInputDriver::SDLInputDriver(rex::ui::Window* window, size_t window_z_order)
@@ -286,6 +315,9 @@ void SDLInputDriver::EnumerateDevices(std::vector<DeviceInfo>& out) {
     info.guid = guid_text;
     info.subtype = GamepadSubType(controller.sdl);
     info.synthetic = false;
+    info.pad_type = PadTypeOf(SDL_GetGamepadType(controller.sdl));
+    info.vendor = SDL_GetGamepadVendor(controller.sdl);
+    info.product = SDL_GetGamepadProduct(controller.sdl);
     out.push_back(info);
   }
 }

@@ -22,6 +22,24 @@ constexpr uint32_t kMaxGuestUsers = 4;
 /// device took the freed slot.
 enum class DeviceId : uint64_t { kInvalid = 0 };
 
+/// What kind of pad a device is, as SDL tells it (SDL_GetGamepadType), so an app can show
+/// the buttons of the pad in the player's hands. An Xbox pad on the XInput path reads as
+/// kXboxOne whatever its model; the Steam Deck and Steam Controller read as kStandard.
+enum class PadType : uint8_t {
+  kUnknown = 0,  // no type known: the xinput backend, a synthetic device, an unmapped pad
+  kStandard,
+  kXbox360,
+  kXboxOne,
+  kPS3,
+  kPS4,
+  kPS5,
+  kSwitchPro,
+  kSwitchJoyConLeft,
+  kSwitchJoyConRight,
+  kSwitchJoyConPair,
+  kGameCube,
+};
+
 struct DeviceInfo {
   DeviceId id = DeviceId::kInvalid;
   uint32_t ordinal = 0;  // connection order, assigned by InputSystem
@@ -29,6 +47,9 @@ struct DeviceInfo {
   std::string guid;
   uint8_t subtype = 0x01;  // XINPUT_DEVSUBTYPE_*
   bool synthetic = false;  // keyboard/mouse emulation or the NOP stand-in
+  PadType pad_type = PadType::kUnknown;
+  uint16_t vendor = 0;   // USB vendor id, 0 when unknown
+  uint16_t product = 0;  // USB product id, 0 when unknown
 };
 
 }  // namespace rex::input

@@ -18,6 +18,7 @@ using rex::input::DeviceId;
 using rex::input::DeviceInfo;
 using rex::input::InputDriver;
 using rex::input::InputSystem;
+using rex::input::PadType;
 using rex::input::SharedAssignment;
 using rex::input::SlotAssignment;
 using rex::input::X_INPUT_CAPABILITIES;
@@ -49,10 +50,14 @@ class FakeDriver final : public InputDriver {
 
   X_STATUS Setup() override { return X_STATUS_SUCCESS; }
 
-  void Add(uint64_t id, bool synthetic = false) {
+  void Add(uint64_t id, bool synthetic = false, PadType pad_type = PadType::kUnknown,
+           uint16_t vendor = 0, uint16_t product = 0) {
     DeviceInfo info;
     info.id = static_cast<DeviceId>(id);
     info.synthetic = synthetic;
+    info.pad_type = pad_type;
+    info.vendor = vendor;
+    info.product = product;
     devices_.push_back(info);
     states_[static_cast<DeviceId>(id)] = {};
   }
@@ -235,4 +240,75 @@ TEST_CASE("A synthetic device does not push the first pad off guest user 0", "[i
   REQUIRE(system->GetState(0, &state) == X_ERROR_SUCCESS);
   REQUIRE(static_cast<uint16_t>(state.gamepad.buttons) == X_INPUT_GAMEPAD_B);
   REQUIRE(system->GetState(1, &state) == X_ERROR_DEVICE_NOT_CONNECTED);
+}
+
+TEST_CASE("The active device is the pad last pressed, with its type and ids", "[input]") {
+  FakeDriver* driver = nullptr;
+  auto system = SharedSystem(&driver);
+
+  DeviceInfo info;
+  REQUIRE_FALSE(system->ActiveDevice(0, &info));
+
+  driver->Add(1, false, PadType::kXboxOne, 0x045E, 0x02EA);
+  driver->Add(2, false, PadType::kPS5, 0x054C, 0x0CE6);
+  X_INPUT_STATE state = {};
+  REQUIRE(system->GetState(0, &state) == X_ERROR_SUCCESS);
+
+  // Nothing pressed yet: the user's first device.
+  REQUIRE(system->ActiveDevice(0, &info));
+  REQUIRE(info.id == static_cast<DeviceId>(1));
+  REQUIRE(info.pad_type == PadType::kXboxOne);
+
+  driver->SetButtons(2, X_INPUT_GAMEPAD_A);
+  REQUIRE(system->GetStateForUI(0, &state) == X_ERROR_SUCCESS);
+  REQUIRE(system->ActiveDevice(0, &info));
+  REQUIRE(info.id == static_cast<DeviceId>(2));
+  REQUIRE(info.pad_type == PadType::kPS5);
+  REQUIRE(info.vendor == 0x054C);
+  REQUIRE(info.product == 0x0CE6);
+
+  // Released, it stays the pad in hand; the other pad idle does not take over.
+  driver->SetButtons(2, 0);
+  REQUIRE(system->GetState(0, &state) == X_ERROR_SUCCESS);
+  REQUIRE(system->ActiveDevice(0, &info));
+  REQUIRE(info.id == static_cast<DeviceId>(2));
+
+  driver->SetButtons(1, X_INPUT_GAMEPAD_B);
+  REQUIRE(system->GetState(0, &state) == X_ERROR_SUCCESS);
+  REQUIRE(system->ActiveDevice(0, &info));
+  REQUIRE(info.pad_type == PadType::kXboxOne);
+
+  REQUIRE_FALSE(system->ActiveDevice(1, &info));
+}
+
+TEST_CASE("A and B trade places on the devices the swap accepts", "[input]") {
+  FakeDriver* driver = nullptr;
+  auto system = SharedSystem(&driver);
+  driver->Add(1, false, PadType::kSwitchPro);
+  driver->Add(2, false, PadType::kXboxOne);
+  system->SetFaceButtonSwap(
+      [](const DeviceInfo& d) { return d.pad_type == PadType::kSwitchPro; });
+
+  X_INPUT_STATE state = {};
+  driver->SetButtons(1, X_INPUT_GAMEPAD_B);
+  REQUIRE(system->GetState(0, &state) == X_ERROR_SUCCESS);
+  REQUIRE(static_cast<uint16_t>(state.gamepad.buttons) == X_INPUT_GAMEPAD_A);
+  REQUIRE(system->GetStateForUI(0, &state) == X_ERROR_SUCCESS);
+  REQUIRE(static_cast<uint16_t>(state.gamepad.buttons) == X_INPUT_GAMEPAD_A);
+
+  driver->SetButtons(1, 0);
+  driver->SetButtons(2, X_INPUT_GAMEPAD_B);
+  REQUIRE(system->GetState(0, &state) == X_ERROR_SUCCESS);
+  REQUIRE(static_cast<uint16_t>(state.gamepad.buttons) == X_INPUT_GAMEPAD_B);
+
+  driver->QueueKeystroke(1, 0x5800);  // VK_PAD_A
+  X_INPUT_KEYSTROKE ks = {};
+  REQUIRE(system->GetKeystroke(0, 0, &ks) == X_ERROR_SUCCESS);
+  REQUIRE(static_cast<uint16_t>(ks.virtual_key) == 0x5801);  // VK_PAD_B
+
+  system->SetFaceButtonSwap({});
+  driver->SetButtons(2, 0);
+  driver->SetButtons(1, X_INPUT_GAMEPAD_B);
+  REQUIRE(system->GetState(0, &state) == X_ERROR_SUCCESS);
+  REQUIRE(static_cast<uint16_t>(state.gamepad.buttons) == X_INPUT_GAMEPAD_B);
 }

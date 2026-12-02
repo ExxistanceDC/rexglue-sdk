@@ -25,6 +25,7 @@
 #include <rex/input/xinput/xinput_input_driver.h>
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
+#include <rex/ui/virtual_key.h>
 
 REXCVAR_DEFINE_STRING(input_backend, "sdl", "Input", "Input backend: sdl, xinput")
     .allowed({"sdl", "xinput"});
@@ -216,6 +217,19 @@ DeviceId InputSystem::ChooseDeviceForUser(uint32_t user_index) const {
   return chosen;
 }
 
+bool InputSystem::ActiveDevice(uint32_t user_index, DeviceInfo* out_info) {
+  std::lock_guard lock(mutex_);
+  const DeviceId id = ChooseDeviceForUser(user_index);
+  const DeviceInfo* info = id == DeviceId::kInvalid ? nullptr : DeviceInfoFor(id);
+  if (!info) {
+    return false;
+  }
+  if (out_info) {
+    *out_info = *info;
+  }
+  return true;
+}
+
 X_RESULT InputSystem::GetCapabilities(uint32_t user_index, uint32_t flags,
                                       X_INPUT_CAPABILITIES* out_caps) {
   SCOPE_profile_cpu_f("hid");
@@ -324,6 +338,13 @@ X_RESULT InputSystem::MergeState(uint32_t user_index, bool for_guest,
       continue;
     }
     any = true;
+    if (SwapsFaceButtons(id)) {
+      const uint16_t buttons = state.gamepad.buttons;
+      const uint16_t ab = X_INPUT_GAMEPAD_A | X_INPUT_GAMEPAD_B;
+      state.gamepad.buttons = static_cast<uint16_t>(
+          (buttons & ~ab) | ((buttons & X_INPUT_GAMEPAD_A) ? X_INPUT_GAMEPAD_B : 0) |
+          ((buttons & X_INPUT_GAMEPAD_B) ? X_INPUT_GAMEPAD_A : 0));
+    }
     if (for_guest && !GuestReads(id)) {
       // Connected, but the guest does not see what it does.
       continue;
@@ -370,6 +391,19 @@ void InputSystem::SetGuestDeviceFilter(std::function<bool(const DeviceInfo&)> fi
     // What the player holds as the game gets the devices back stays hidden from it.
     MaskHeldButtons();
   }
+}
+
+void InputSystem::SetFaceButtonSwap(std::function<bool(const DeviceInfo&)> swap) {
+  std::lock_guard lock(mutex_);
+  face_button_swap_ = std::move(swap);
+}
+
+bool InputSystem::SwapsFaceButtons(DeviceId id) const {
+  if (!face_button_swap_) {
+    return false;
+  }
+  const DeviceInfo* info = DeviceInfoFor(id);
+  return info && face_button_swap_(*info);
 }
 
 bool InputSystem::GuestReads(DeviceId id) const {
@@ -527,6 +561,16 @@ X_RESULT InputSystem::GetKeystroke(uint32_t user_index, uint32_t flags,
     }
     X_RESULT result = driver->GetDeviceKeystroke(id, flags, out_keystroke);
     if (result == X_ERROR_SUCCESS) {
+      if (SwapsFaceButtons(id)) {
+        const auto pad_a = static_cast<uint16_t>(rex::ui::VirtualKey::kXInputPadA);
+        const auto pad_b = static_cast<uint16_t>(rex::ui::VirtualKey::kXInputPadB);
+        const uint16_t vk = out_keystroke->virtual_key;
+        if (vk == pad_a) {
+          out_keystroke->virtual_key = pad_b;
+        } else if (vk == pad_b) {
+          out_keystroke->virtual_key = pad_a;
+        }
+      }
       out_keystroke->user_index = static_cast<uint8_t>(user_index);
       return result;
     }
