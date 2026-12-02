@@ -256,6 +256,12 @@ void WindowSDL::ApplyNewFullscreen() {
   }
   ApplyFullscreenModeNow();
   SDL_SetWindowFullscreen(sdl_window_, IsFullscreen());
+  if (!IsFullscreen()) {
+    // A size requested while fullscreen was dropped (ApplyNewDesiredLogicalSize); apply it now
+    // that the window is windowed again.
+    SDL_SyncWindow(sdl_window_);
+    ApplyNewDesiredLogicalSize();
+  }
 }
 
 void WindowSDL::ApplyNewMonitor() {
@@ -320,8 +326,11 @@ void WindowSDL::ApplyFullscreenModeNow() {
   const SDL_DisplayID display = SDL_GetDisplayForWindow(sdl_window_);
   int32_t width = 0;
   int32_t height = 0;
-  if (!rex::graphics::video_mode_util::TryGetResolutionPresetFromCVar(width, height) ||
-      width <= 0 || height <= 0) {
+  if ((!rex::graphics::video_mode_util::TryParseResolutionPreset(REXCVAR_GET(fullscreen_mode),
+                                                                 width, height) ||
+       width <= 0 || height <= 0) &&
+      (!rex::graphics::video_mode_util::TryGetResolutionPresetFromCVar(width, height) ||
+       width <= 0 || height <= 0)) {
     const SDL_DisplayMode* desktop = SDL_GetDesktopDisplayMode(display);
     if (!desktop) {
       REXLOG_WARN("No desktop mode for display {}: staying borderless", uint32_t(display));

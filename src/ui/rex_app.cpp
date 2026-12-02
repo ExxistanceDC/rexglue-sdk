@@ -366,6 +366,7 @@ bool ReXApp::SetupPresentation() {
   });
   on_window_cvar("fullscreen_exclusive",
                  [this](std::string_view) { window_->RefreshFullscreen(); });
+  on_window_cvar("fullscreen_mode", [this](std::string_view) { window_->RefreshFullscreen(); });
   on_window_cvar("monitor", [this](std::string_view value) {
     window_->SetMonitor(rex::string::from_string<int32_t>(value, 0));
   });

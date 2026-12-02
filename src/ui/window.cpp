@@ -39,6 +39,11 @@ REXCVAR_DEFINE_BOOL(fullscreen_exclusive, false, "UI/Window",
                     "Switch the display mode in fullscreen instead of going "
                     "borderless at the desktop mode");
 
+REXCVAR_DEFINE_STRING(fullscreen_mode, "", "UI/Window",
+                      "fullscreen_exclusive: the display mode, as WIDTHxHEIGHT or a preset such as "
+                      "1440p (empty = the resolution preset, else the desktop mode); unlike "
+                      "resolution it never changes the guest video mode");
+
 REXCVAR_DEFINE_INT32(monitor, 0, "UI/Window",
                      "Monitor index to display on (0 = default, 1 = primary, 2 = "
                      "second monitor, etc.)")

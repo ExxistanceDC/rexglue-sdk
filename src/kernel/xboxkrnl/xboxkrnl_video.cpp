@@ -42,9 +42,17 @@ constexpr double kDisplayGammaPower = 2.22222233;
 void ConfiguredVideoMode(uint32_t& width, uint32_t& height) {
   int32_t configured_width = REXCVAR_GET(video_mode_width);
   int32_t configured_height = REXCVAR_GET(video_mode_height);
+  // The resolution preset may set the guest mode; the window size never does (resizing the window
+  // must not change the video mode the game is told about, its aspect or its hi-def flag).
   if (!rex::cvar::HasNonDefaultValue("video_mode_width") &&
       !rex::cvar::HasNonDefaultValue("video_mode_height")) {
-    rex::graphics::video_mode_util::ResolveConfiguredSize(configured_width, configured_height);
+    int32_t preset_width = 0;
+    int32_t preset_height = 0;
+    if (rex::graphics::video_mode_util::TryGetResolutionPresetFromCVar(preset_width,
+                                                                       preset_height)) {
+      configured_width = preset_width;
+      configured_height = preset_height;
+    }
   }
   width = uint32_t(std::clamp(configured_width, 640, 0x0FFF));
   height = uint32_t(std::clamp(configured_height, 480, 0x0FFF));
