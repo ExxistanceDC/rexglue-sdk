@@ -866,6 +866,9 @@ class DxbcShaderTranslator : public ShaderTranslator {
   void StartPixelShader();
 
   void CompleteVertexOrDomainShader();
+  // Shader::position_zw_dp4: at the pair's second `dp4`, W - Z from the difference of the rows
+  // into system_temp_precise_depth_.x, and .y = 1 (it was computed this invocation).
+  void StorePrecisePositionDepth(const ParsedAluInstruction& instr);
   // For RTV, adds the sample to coverage_temp.coverage_temp_component if it
   // passes alpha to mask (or, if initialize == true (for the first sample
   // tested), overwrites the output to initialize it).
@@ -1152,6 +1155,9 @@ class DxbcShaderTranslator : public ShaderTranslator {
   // Position in vertex shaders (because viewport and W transformations can be
   // applied in the end of the shader).
   uint32_t system_temp_position_;
+  // Shader::position_zw_dp4 (vertex shaders that have the pair, else UINT32_MAX): x the precise
+  // W - Z, y nonzero once x was computed.
+  uint32_t system_temp_precise_depth_ = UINT32_MAX;
   // Special exports in vertex shaders.
   uint32_t system_temp_point_size_edge_flag_kill_vertex_;
   // ROV only - 4 persistent VGPRs when writing to color targets, 2 VGPRs when

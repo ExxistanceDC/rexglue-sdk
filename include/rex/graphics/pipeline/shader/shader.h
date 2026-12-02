@@ -909,6 +909,24 @@ class Shader {
   // True if the current shader has any `kill` instructions.
   bool kills_pixels() const { return kills_pixels_; }
 
+  // A vertex shader whose position Z and W are written only by two consecutive unpredicated
+  // `dp4`s of two absolute float constants (the projection's Z and W rows) with one and the same
+  // other operand, e.g. `dp4 oPos.z, c130, r1` / `dp4 oPos.w, c131, r1`. A host whose viewport
+  // turns depth around (z' = w - z) can then take W - Z as dp4(row W - row Z, operand): the rows
+  // are close, so their difference is exact, where the difference of the two rounded products
+  // loses most of its bits at large coordinates (distant decals fighting for depth).
+  struct PositionZWDp4 {
+    bool found = false;
+    // Instruction address (in instructions, as ParsedExecInstruction::instruction_address) of the
+    // second of the two `dp4`s.
+    uint32_t second_address = UINT32_MAX;
+    // The operand index (0 or 1) of the constant in both instructions.
+    uint32_t constant_operand = 0;
+    InstructionOperand z_constant;
+    InstructionOperand w_constant;
+  };
+  const PositionZWDp4& position_zw_dp4() const { return position_zw_dp4_; }
+
   // True if the shader has any texture-related instructions (any fetch
   // instructions other than vertex fetch) writing any non-constant components.
   bool uses_texture_fetch_instruction_results() const {
@@ -1017,6 +1035,11 @@ class Shader {
   bool uses_texture_fetch_instruction_results_ = false;
   bool writes_depth_ = false;
 
+  PositionZWDp4 position_zw_dp4_;
+  // Analysis of position_zw_dp4_: instructions writing position Z or W, pairs found.
+  uint32_t position_zw_writes_ = 0;
+  uint32_t position_zw_pairs_ = 0;
+
   // Memory export eM write info for each control flow instruction, if there are
   // any eM writes in the shader.
   std::vector<ControlFlowMemExportInfo> cf_memexport_info_;
@@ -1046,6 +1069,10 @@ class Shader {
                                      string::StringBuffer& ucode_disasm_buffer);
   void GatherAluInstructionInformation(const ucode::AluInstruction& op, uint32_t exec_cf_index,
                                        string::StringBuffer& ucode_disasm_buffer);
+  // position_zw_dp4_: `previous` is the ALU instruction just before `instr` in the same exec
+  // (nullptr when there is none or a fetch came between).
+  void GatherPositionZWDp4(const ParsedAluInstruction& instr, uint32_t address,
+                           const ParsedAluInstruction* previous);
   void GatherOperandInformation(const InstructionOperand& operand);
   void GatherFetchResultInformation(const InstructionResult& result);
   void GatherAluResultInformation(const InstructionResult& result, uint32_t exec_cf_index);

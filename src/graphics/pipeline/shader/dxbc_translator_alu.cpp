@@ -928,6 +928,27 @@ void DxbcShaderTranslator::ProcessScalarAluOperation(
   PopSystemTemp(operand_temps);
 }
 
+void DxbcShaderTranslator::StorePrecisePositionDepth(const ParsedAluInstruction& instr) {
+  const Shader::PositionZWDp4& pair = current_shader().position_zw_dp4();
+  uint32_t operand_temps = 0;
+  bool temp_pushed = false;
+  dxbc::Src w_row = LoadOperand(pair.w_constant, 0b1111, temp_pushed);
+  operand_temps += uint32_t(temp_pushed);
+  dxbc::Src z_row = LoadOperand(pair.z_constant, 0b1111, temp_pushed);
+  operand_temps += uint32_t(temp_pushed);
+  dxbc::Src vector =
+      LoadOperand(instr.vector_operands[pair.constant_operand ^ 1], 0b1111, temp_pushed);
+  operand_temps += uint32_t(temp_pushed);
+  // The rows' difference (exact where the rows are within a factor of 2 of each other), then its
+  // dot product with the operand: W - Z without the cancellation of two large rounded products.
+  uint32_t row_temp = PushSystemTemp();
+  a_.OpAdd(dxbc::Dest::R(row_temp), w_row, -z_row);
+  a_.OpDP4(dxbc::Dest::R(system_temp_precise_depth_, 0b0001), dxbc::Src::R(row_temp), vector);
+  a_.OpMov(dxbc::Dest::R(system_temp_precise_depth_, 0b0010), dxbc::Src::LU(UINT32_MAX));
+  // Release row_temp and the operand temporaries.
+  PopSystemTemp(1 + operand_temps);
+}
+
 void DxbcShaderTranslator::ProcessAluInstruction(const ParsedAluInstruction& instr,
                                                  uint8_t memexport_eM_potentially_written_before) {
   if (instr.IsNop()) {
@@ -950,6 +971,12 @@ void DxbcShaderTranslator::ProcessAluInstruction(const ParsedAluInstruction& ins
   bool predicate_written_scalar = false;
   ProcessScalarAluOperation(instr, memexport_eM_potentially_written_before,
                             predicate_written_scalar);
+
+  // Before the results are stored: the operands as the instruction read them.
+  if (system_temp_precise_depth_ != UINT32_MAX &&
+      current_alu_instruction_address() == current_shader().position_zw_dp4().second_address) {
+    StorePrecisePositionDepth(instr);
+  }
 
   StoreResult(instr.vector_and_constant_result,
               dxbc::Src::R(system_temp_result_, vector_result_swizzle),

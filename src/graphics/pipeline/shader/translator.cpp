@@ -185,6 +185,11 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer) {
   }
   ucode_disassembly_ = ucode_disasm_buffer.to_string();
 
+  // position_zw_dp4_ holds only when the pair is the shader's only writer of position Z and W.
+  if (position_zw_pairs_ != 1 || position_zw_writes_ != 2) {
+    position_zw_dp4_ = PositionZWDp4();
+  }
+
   if (constant_register_map_.float_dynamic_addressing) {
     // All potentially can be referenced.
     constant_register_map_.float_count = 256;
@@ -344,6 +349,9 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
                                    string::StringBuffer& ucode_disasm_buffer) {
   instr.Disassemble(&ucode_disasm_buffer);
   uint32_t sequence = instr.sequence;
+  // position_zw_dp4_: the ALU instruction before, within this exec.
+  ParsedAluInstruction previous_alu;
+  bool previous_alu_valid = false;
   for (uint32_t instr_offset = instr.instruction_address;
        instr_offset < instr.instruction_address + instr.instruction_count;
        ++instr_offset, sequence >>= 2) {
@@ -360,11 +368,100 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
         GatherTextureFetchInformation(op.texture_fetch(), unique_texture_bindings,
                                       ucode_disasm_buffer);
       }
+      previous_alu_valid = false;
     } else {
       auto& op = *reinterpret_cast<const AluInstruction*>(op_ptr);
       GatherAluInstructionInformation(op, instr.dword_index, ucode_disasm_buffer);
+      if (type() == xenos::ShaderType::kVertex) {
+        ParsedAluInstruction alu;
+        ParseAluInstruction(op, type(), alu);
+        GatherPositionZWDp4(alu, instr_offset, previous_alu_valid ? &previous_alu : nullptr);
+        previous_alu = alu;
+        previous_alu_valid = true;
+      }
     }
   }
+}
+
+namespace {
+// The written position component (2: Z, 3: W) of a `dp4` that may start or end a
+// PositionZWDp4 pair, and the index of its absolute float constant operand; false otherwise.
+bool PositionZWDp4Candidate(const ParsedAluInstruction& instr, uint32_t* component,
+                            uint32_t* constant_operand) {
+  const InstructionResult& result = instr.vector_and_constant_result;
+  if (instr.vector_opcode != ucode::AluVectorOpcode::kDp4 || instr.is_predicated ||
+      result.storage_target != InstructionStorageTarget::kPosition || result.is_clamped ||
+      // (The scalar result shares the export destination; only its own write mask counts.)
+      (instr.scalar_result.storage_target == InstructionStorageTarget::kPosition &&
+       instr.scalar_result.GetUsedWriteMask())) {
+    return false;
+  }
+  const uint32_t mask = result.GetUsedWriteMask();
+  if (mask != 0b0100 && mask != 0b1000) {
+    return false;
+  }
+  *component = mask == 0b0100 ? 2 : 3;
+  if (result.components[*component] < SwizzleSource::kX ||
+      result.components[*component] > SwizzleSource::kW) {
+    return false;
+  }
+  for (uint32_t i = 0; i < 2; ++i) {
+    const InstructionOperand& operand = instr.vector_operands[i];
+    if (operand.storage_source == InstructionStorageSource::kConstantFloat &&
+        operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute) {
+      *constant_operand = i;
+      // The other operand: not dynamically addressed.
+      return instr.vector_operands[i ^ 1].storage_addressing_mode ==
+             InstructionStorageAddressingMode::kAbsolute;
+    }
+  }
+  return false;
+}
+}  // namespace
+
+void Shader::GatherPositionZWDp4(const ParsedAluInstruction& instr, uint32_t address,
+                                 const ParsedAluInstruction* previous) {
+  // Every instruction writing position Z or W counts (vector or scalar result).
+  for (const InstructionResult* result : {&instr.vector_and_constant_result, &instr.scalar_result}) {
+    if (result->storage_target == InstructionStorageTarget::kPosition &&
+        (result->GetUsedWriteMask() & 0b1100)) {
+      ++position_zw_writes_;
+      break;
+    }
+  }
+  uint32_t component, constant_operand, previous_component, previous_constant_operand;
+  if (!previous || !PositionZWDp4Candidate(instr, &component, &constant_operand) ||
+      !PositionZWDp4Candidate(*previous, &previous_component, &previous_constant_operand) ||
+      component == previous_component || constant_operand != previous_constant_operand) {
+    return;
+  }
+  const InstructionOperand& constant = instr.vector_operands[constant_operand];
+  const InstructionOperand& previous_constant = previous->vector_operands[constant_operand];
+  const InstructionOperand& vector = instr.vector_operands[constant_operand ^ 1];
+  const InstructionOperand& previous_vector = previous->vector_operands[constant_operand ^ 1];
+  // The same swizzle and modifiers on both constants, the same other operand in both.
+  InstructionOperand constant_as_previous = constant;
+  constant_as_previous.storage_index = previous_constant.storage_index;
+  if (constant_as_previous.GetIdenticalComponents(previous_constant) != 0b1111 ||
+      vector.GetIdenticalComponents(previous_vector) != 0b1111) {
+    return;
+  }
+  // The first instruction's scalar result must not change the other operand before the second
+  // reads it.
+  if (vector.storage_source == InstructionStorageSource::kRegister &&
+      previous->scalar_result.storage_target == InstructionStorageTarget::kRegister &&
+      previous->scalar_result.GetUsedWriteMask() &&
+      (previous->scalar_result.storage_index == vector.storage_index ||
+       previous->scalar_result.storage_addressing_mode !=
+           InstructionStorageAddressingMode::kAbsolute)) {
+    return;
+  }
+  ++position_zw_pairs_;
+  position_zw_dp4_.found = true;
+  position_zw_dp4_.second_address = address;
+  position_zw_dp4_.constant_operand = constant_operand;
+  position_zw_dp4_.z_constant = component == 2 ? constant : previous_constant;
+  position_zw_dp4_.w_constant = component == 3 ? constant : previous_constant;
 }
 
 void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,
@@ -905,7 +1002,9 @@ void ShaderTranslator::TranslateExecInstructions(const ParsedExecInstruction& in
       auto& op = *reinterpret_cast<const AluInstruction*>(op_ptr);
       ParsedAluInstruction alu_instr;
       ParseAluInstruction(op, current_shader().type(), alu_instr);
+      current_alu_instruction_address_ = instr_offset;
       ProcessAluInstruction(alu_instr, eM_potentially_written_before);
+      current_alu_instruction_address_ = UINT32_MAX;
       if (alu_instr.vector_and_constant_result.storage_target ==
               InstructionStorageTarget::kExportData &&
           alu_instr.vector_and_constant_result.GetUsedWriteMask()) {

@@ -56,6 +56,10 @@ class ShaderTranslator {
   // modification bits.
   virtual uint32_t GetModificationRegisterCount() const { return xenos::kMaxShaderTempRegisters; }
 
+  // Address (in instructions) of the ALU instruction being processed, UINT32_MAX outside
+  // ProcessAluInstruction.
+  uint32_t current_alu_instruction_address() const { return current_alu_instruction_address_; }
+
   // True if the current shader is a vertex shader.
   bool is_vertex_shader() const { return current_shader().type() == xenos::ShaderType::kVertex; }
   // True if the current shader is a pixel shader.
@@ -149,6 +153,8 @@ class ShaderTranslator {
 
   // Kept for supporting vfetch_mini.
   ucode::VertexFetchInstruction previous_vfetch_full_;
+
+  uint32_t current_alu_instruction_address_ = UINT32_MAX;
 };
 
 }  // namespace rex::graphics

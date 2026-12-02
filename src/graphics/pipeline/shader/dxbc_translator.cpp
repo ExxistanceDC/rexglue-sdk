@@ -145,6 +145,7 @@ void DxbcShaderTranslator::Reset() {
 
   system_temp_count_current_ = 0;
   system_temp_count_max_ = 0;
+  system_temp_precise_depth_ = UINT32_MAX;
 
   cf_exec_bool_constant_ = kCfExecBoolConstantNone;
   cf_exec_predicated_ = false;
@@ -839,6 +840,9 @@ void DxbcShaderTranslator::StartTranslation() {
     // override it.
     a_.OpMov(dxbc::Dest::R(system_temp_point_size_edge_flag_kill_vertex_, 0b0001),
              dxbc::Src::LF(-1.0f));
+    if (current_shader().position_zw_dp4().found) {
+      system_temp_precise_depth_ = PushSystemTemp(0b0011);
+    }
   } else if (is_pixel_shader()) {
     if (edram_rov_used_) {
       // Will be initialized unconditionally.
@@ -1045,6 +1049,56 @@ void DxbcShaderTranslator::CompleteVertexOrDomainShader() {
                               offsetof(SystemConstants, ndc_offset), 0b100100),
            dxbc::Src::R(system_temp_position_, dxbc::Src::kWWWW),
            dxbc::Src::R(system_temp_position_));
+
+  // Precise reversed depth (Shader::position_zw_dp4). Host z = ndc_scale.z * z + ndc_offset.z * w,
+  // which for ndc_scale.z == -ndc_offset.z (a viewport turning depth around) is
+  // ndc_offset.z * (w - z): taken from the W - Z computed from the difference of the projection
+  // rows when the pair ran and nothing changed Z or W since - W is W (kSysFlag_WNotReciprocal),
+  // Z is not Z/W (kSysFlag_ZDividedByW) and no clip correction applies. Otherwise unchanged.
+  if (system_temp_precise_depth_ != UINT32_MAX) {
+    uint32_t precise_temp = PushSystemTemp();
+    a_.OpAnd(dxbc::Dest::R(precise_temp, 0b0001), flags_src,
+             dxbc::Src::LU(kSysFlag_WNotReciprocal));
+    a_.OpINE(dxbc::Dest::R(precise_temp, 0b0001), dxbc::Src::R(precise_temp, dxbc::Src::kXXXX),
+             dxbc::Src::LU(0));
+    a_.OpAnd(dxbc::Dest::R(precise_temp, 0b0010), flags_src, dxbc::Src::LU(kSysFlag_ZDividedByW));
+    a_.OpIEq(dxbc::Dest::R(precise_temp, 0b0010), dxbc::Src::R(precise_temp, dxbc::Src::kYYYY),
+             dxbc::Src::LU(0));
+    a_.OpAnd(dxbc::Dest::R(precise_temp, 0b0001), dxbc::Src::R(precise_temp, dxbc::Src::kXXXX),
+             dxbc::Src::R(precise_temp, dxbc::Src::kYYYY));
+    dxbc::Src ndc_scale_z(LoadSystemConstant(SystemConstants::Index::kNDCScale,
+                                             offsetof(SystemConstants, ndc_scale) + sizeof(float) * 2,
+                                             dxbc::Src::kXXXX));
+    dxbc::Src ndc_offset_z(LoadSystemConstant(
+        SystemConstants::Index::kNDCOffset,
+        offsetof(SystemConstants, ndc_offset) + sizeof(float) * 2, dxbc::Src::kXXXX));
+    a_.OpAdd(dxbc::Dest::R(precise_temp, 0b0010), ndc_scale_z, ndc_offset_z);
+    a_.OpEq(dxbc::Dest::R(precise_temp, 0b0010), dxbc::Src::R(precise_temp, dxbc::Src::kYYYY),
+            dxbc::Src::LF(0.0f));
+    a_.OpAnd(dxbc::Dest::R(precise_temp, 0b0001), dxbc::Src::R(precise_temp, dxbc::Src::kXXXX),
+             dxbc::Src::R(precise_temp, dxbc::Src::kYYYY));
+    a_.OpAnd(dxbc::Dest::R(precise_temp, 0b0001), dxbc::Src::R(precise_temp, dxbc::Src::kXXXX),
+             dxbc::Src::R(system_temp_precise_depth_, dxbc::Src::kYYYY));
+    if (clip_correction_) {
+      if (cbuffer_index_clip_correction_ == kBindingIndexUnallocated) {
+        cbuffer_index_clip_correction_ = cbuffer_count_++;
+      }
+      a_.OpIEq(dxbc::Dest::R(precise_temp, 0b0010),
+               dxbc::Src::CB(cbuffer_index_clip_correction_,
+                             uint32_t(CbufferRegister::kClipCorrection), 4, dxbc::Src::kXXXX),
+               dxbc::Src::LU(0));
+      a_.OpAnd(dxbc::Dest::R(precise_temp, 0b0001), dxbc::Src::R(precise_temp, dxbc::Src::kXXXX),
+               dxbc::Src::R(precise_temp, dxbc::Src::kYYYY));
+    }
+    a_.OpMul(dxbc::Dest::R(precise_temp, 0b0010), ndc_offset_z,
+             dxbc::Src::R(system_temp_precise_depth_, dxbc::Src::kXXXX));
+    a_.OpMovC(dxbc::Dest::R(system_temp_position_, 0b0100),
+              dxbc::Src::R(precise_temp, dxbc::Src::kXXXX),
+              dxbc::Src::R(precise_temp, dxbc::Src::kYYYY),
+              dxbc::Src::R(system_temp_position_, dxbc::Src::kZZZZ));
+    // Release precise_temp.
+    PopSystemTemp();
+  }
 
   if (motion_temp != UINT32_MAX) {
     // The previous position into host clip space likewise; both out, this one without the jitter.
