@@ -97,8 +97,9 @@ void CreateDxbcGeometryShader(DxbcGeometryShaderKey key,
 
   uint32_t system_cbuffer_size_vector_aligned_bytes = 0;
 
-  if (key.type == DxbcGeometryShaderType::kPointList) {
-    // Need point parameters from the system constants.
+  if (key.type == DxbcGeometryShaderType::kPointList ||
+      key.type == DxbcGeometryShaderType::kLineList) {
+    // Need point parameters from the system constants (lines: their width as the diameter).
 
     // Constant types - float2 only.
     // Names.
@@ -580,6 +581,13 @@ void CreateDxbcGeometryShader(DxbcGeometryShaderKey key,
       output_primitive_topology = dxbc::PrimitiveTopology::kTriangleStrip;
       max_output_vertex_count = 4;
       break;
+    case DxbcGeometryShaderType::kLineList:
+      // Line to a strip of 2 triangles.
+      input_primitive = dxbc::Primitive::kLine;
+      input_primitive_vertex_count = 2;
+      output_primitive_topology = dxbc::PrimitiveTopology::kTriangleStrip;
+      max_output_vertex_count = 4;
+      break;
     default:
       assert_unhandled_case(key.type);
   }
@@ -1021,6 +1029,112 @@ void CreateDxbcGeometryShader(DxbcGeometryShaderKey key,
           a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
         }
         a.OpMov(dxbc::Dest::O(output_register_position),
+                dxbc::Src::V2D(input_vertex_index, input_register_position));
+        for (uint32_t j = 0; j < input_clip_distance_count; j += 4) {
+          a.OpMov(dxbc::Dest::O(
+                      output_register_clip_distances + (j >> 2),
+                      (UINT32_C(1) << std::min(input_clip_distance_count - j, UINT32_C(4))) - 1),
+                  dxbc::Src::V2D(input_vertex_index,
+                                 input_register_clip_and_cull_distances + (j >> 2)));
+        }
+        a.OpEmitStream(stream);
+      }
+      a.OpCutStream(stream);
+    } break;
+
+    case DxbcGeometryShaderType::kLineList: {
+      // A line of the guest's width (PA_SU_LINE_CNTL, as point_constant_diameter.x in guest
+      // pixels), widened along its minor screen axis as the Xenos does without
+      // PA_SC_LINE_CNTL::expand_line_width: an x-major line covers the width vertically, a y-major
+      // one horizontally. The offset is applied in clip space times each vertex's W, so the width
+      // stays the same in NDC along the whole line, also where it is clipped by the near plane.
+      // The direction is taken between the endpoints clipped to W > kMinW (the projected direction
+      // of a line crossing W = 0 is meaningless).
+      stat.temp_register_count = std::max(UINT32_C(4), stat.temp_register_count);
+      constexpr float kMinW = 1.0f / 65536.0f;
+      const dxbc::Src width_src(dxbc::Src::CB(
+          0, uint32_t(DxbcShaderTranslator::CbufferRegister::kSystemConstants),
+          offsetof(DxbcShaderTranslator::SystemConstants, point_constant_diameter) >> 4,
+          ((offsetof(DxbcShaderTranslator::SystemConstants, point_constant_diameter[0]) >> 2) & 3) |
+              (((offsetof(DxbcShaderTranslator::SystemConstants, point_constant_diameter[1]) >> 2) &
+                3)
+               << 2)));
+      const dxbc::Src to_ndc_src(dxbc::Src::CB(
+          0, uint32_t(DxbcShaderTranslator::CbufferRegister::kSystemConstants),
+          offsetof(DxbcShaderTranslator::SystemConstants, point_screen_diameter_to_ndc_radius) >> 4,
+          ((offsetof(DxbcShaderTranslator::SystemConstants,
+                     point_screen_diameter_to_ndc_radius[0]) >>
+            2) &
+           3) |
+              (((offsetof(DxbcShaderTranslator::SystemConstants,
+                          point_screen_diameter_to_ndc_radius[1]) >>
+                 2) &
+                3)
+               << 2)));
+      // r3.xy = the half width in NDC along X and Y; a line of no width is dropped.
+      a.OpMul(dxbc::Dest::R(3, 0b0011), width_src, to_ndc_src);
+      a.OpLT(dxbc::Dest::R(3, 0b0100), dxbc::Src::LF(0.0f), dxbc::Src::R(3, dxbc::Src::kXXXX));
+      a.OpRetC(false, dxbc::Src::R(3, dxbc::Src::kZZZZ));
+      // r0.xy = W - kMinW of the endpoints, r0.zw = whether each is behind; both: dropped.
+      a.OpAdd(dxbc::Dest::R(0, 0b0001),
+              dxbc::Src::V2D(0, input_register_position, dxbc::Src::kWWWW), dxbc::Src::LF(-kMinW));
+      a.OpAdd(dxbc::Dest::R(0, 0b0010),
+              dxbc::Src::V2D(1, input_register_position, dxbc::Src::kWWWW), dxbc::Src::LF(-kMinW));
+      a.OpLT(dxbc::Dest::R(0, 0b0100), dxbc::Src::R(0, dxbc::Src::kXXXX), dxbc::Src::LF(0.0f));
+      a.OpLT(dxbc::Dest::R(0, 0b1000), dxbc::Src::R(0, dxbc::Src::kYYYY), dxbc::Src::LF(0.0f));
+      a.OpAnd(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(0, dxbc::Src::kZZZZ),
+              dxbc::Src::R(0, dxbc::Src::kWWWW));
+      a.OpRetC(true, dxbc::Src::R(1, dxbc::Src::kXXXX));
+      // r1.y / r1.z = how far along the line each endpoint moves to W = kMinW (0 when in front).
+      a.OpAdd(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(0, dxbc::Src::kXXXX),
+              -dxbc::Src::R(0, dxbc::Src::kYYYY));
+      a.OpDiv(dxbc::Dest::R(1, 0b0010), dxbc::Src::R(0, dxbc::Src::kXXXX),
+              dxbc::Src::R(1, dxbc::Src::kXXXX));
+      a.OpDiv(dxbc::Dest::R(1, 0b0100), dxbc::Src::R(0, dxbc::Src::kYYYY),
+              -dxbc::Src::R(1, dxbc::Src::kXXXX));
+      a.OpMovC(dxbc::Dest::R(1, 0b0010), dxbc::Src::R(0, dxbc::Src::kZZZZ),
+               dxbc::Src::R(1, dxbc::Src::kYYYY), dxbc::Src::LF(0.0f));
+      a.OpMovC(dxbc::Dest::R(1, 0b0100), dxbc::Src::R(0, dxbc::Src::kWWWW),
+               dxbc::Src::R(1, dxbc::Src::kZZZZ), dxbc::Src::LF(0.0f));
+      // r0 / r2 = the clipped endpoints, then their NDC XY, then r2.xy = the NDC direction.
+      a.OpAdd(dxbc::Dest::R(2), dxbc::Src::V2D(1, input_register_position),
+              -dxbc::Src::V2D(0, input_register_position));
+      a.OpMAd(dxbc::Dest::R(0), dxbc::Src::R(2), dxbc::Src::R(1, dxbc::Src::kYYYY),
+              dxbc::Src::V2D(0, input_register_position));
+      a.OpMAd(dxbc::Dest::R(2), -dxbc::Src::R(2), dxbc::Src::R(1, dxbc::Src::kZZZZ),
+              dxbc::Src::V2D(1, input_register_position));
+      a.OpDiv(dxbc::Dest::R(0, 0b0011), dxbc::Src::R(0, 0b0100), dxbc::Src::R(0, dxbc::Src::kWWWW));
+      a.OpDiv(dxbc::Dest::R(2, 0b0011), dxbc::Src::R(2, 0b0100), dxbc::Src::R(2, dxbc::Src::kWWWW));
+      a.OpAdd(dxbc::Dest::R(2, 0b0011), dxbc::Src::R(2, 0b0100), -dxbc::Src::R(0, 0b0100));
+      // X-major in host pixels: |dx| / half width x >= |dy| / half width y.
+      a.OpMul(dxbc::Dest::R(1, 0b0001), dxbc::Src::R(2, dxbc::Src::kXXXX).Abs(),
+              dxbc::Src::R(3, dxbc::Src::kYYYY));
+      a.OpMul(dxbc::Dest::R(1, 0b0010), dxbc::Src::R(2, dxbc::Src::kYYYY).Abs(),
+              dxbc::Src::R(3, dxbc::Src::kXXXX));
+      a.OpGE(dxbc::Dest::R(1, 0b0100), dxbc::Src::R(1, dxbc::Src::kXXXX),
+             dxbc::Src::R(1, dxbc::Src::kYYYY));
+      // r3.xy = the offset in NDC: (0, half width y) for x-major lines, (half width x, 0) else.
+      a.OpMovC(dxbc::Dest::R(3, 0b0001), dxbc::Src::R(1, dxbc::Src::kZZZZ), dxbc::Src::LF(0.0f),
+               dxbc::Src::R(3, dxbc::Src::kXXXX));
+      a.OpMovC(dxbc::Dest::R(3, 0b0010), dxbc::Src::R(1, dxbc::Src::kZZZZ),
+               dxbc::Src::R(3, dxbc::Src::kYYYY), dxbc::Src::LF(0.0f));
+      // The strip: first vertex - offset, + offset, second vertex - offset, + offset.
+      for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t input_vertex_index = i >> 1;
+        for (uint32_t j = 0; j < key.interpolator_count; ++j) {
+          a.OpMov(dxbc::Dest::O(output_register_interpolators + j),
+                  dxbc::Src::V2D(input_vertex_index, input_register_interpolators + j));
+        }
+        if (key.has_point_coordinates) {
+          a.OpMov(dxbc::Dest::O(output_register_point_coordinates, 0b0011), dxbc::Src::LF(0.0f));
+        }
+        // FXC generates only `mov`s for o#: the position is built in r0.xy.
+        a.OpMAd(dxbc::Dest::R(0, 0b0011),
+                (i & 1) ? dxbc::Src::R(3, 0b0100) : -dxbc::Src::R(3, 0b0100),
+                dxbc::Src::V2D(input_vertex_index, input_register_position, dxbc::Src::kWWWW),
+                dxbc::Src::V2D(input_vertex_index, input_register_position, 0b0100));
+        a.OpMov(dxbc::Dest::O(output_register_position, 0b0011), dxbc::Src::R(0, 0b0100));
+        a.OpMov(dxbc::Dest::O(output_register_position, 0b1100),
                 dxbc::Src::V2D(input_vertex_index, input_register_position));
         for (uint32_t j = 0; j < input_clip_distance_count; j += 4) {
           a.OpMov(dxbc::Dest::O(

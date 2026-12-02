@@ -28,12 +28,17 @@ enum class DxbcGeometryShaderType : uint32_t {
   kPointList,
   kRectangleList,
   kQuadList,
+  // Lines (lists, strips) with a width: each line as a strip of 2 triangles, widened along its
+  // minor screen axis (x-major lines vertically, y-major horizontally) by the width in
+  // point_constant_diameter.x, scaled to the host with point_screen_diameter_to_ndc_radius as a
+  // point's diameter is. Host lines are 1 host pixel wide at any resolution scale.
+  kLineList,
 };
 
 union DxbcGeometryShaderKey {
   uint32_t key;
   struct {
-    DxbcGeometryShaderType type : 2;
+    DxbcGeometryShaderType type : 3;
     uint32_t interpolator_count : 5;
     uint32_t user_clip_plane_count : 3;
     uint32_t user_clip_plane_cull : 1;
