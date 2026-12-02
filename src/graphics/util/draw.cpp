@@ -754,6 +754,21 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
                     uint32_t draw_resolution_scale_x, uint32_t draw_resolution_scale_y,
                     bool fixed_rg16_truncated_to_minus_1_to_1,
                     bool fixed_rgba16_truncated_to_minus_1_to_1, ResolveInfo& info_out) {
+  // D3D9 HACK: Vertices to use are always in vf0, and are written by the CPU.
+  xenos::xe_gpu_vertex_fetch_t fetch = regs.GetVertexFetch(0);
+  const void* vertices = nullptr;
+  if (fetch.type == xenos::FetchConstantType::kVertex && fetch.size == 3 * 2) {
+    vertices = memory.TranslatePhysical(fetch.address * sizeof(uint32_t));
+  }
+  return GetResolveInfo(regs, vertices, draw_resolution_scale_x, draw_resolution_scale_y,
+                        fixed_rg16_truncated_to_minus_1_to_1,
+                        fixed_rgba16_truncated_to_minus_1_to_1, info_out);
+}
+
+bool GetResolveInfo(const RegisterFile& regs, const void* rectangle_vertices,
+                    uint32_t draw_resolution_scale_x, uint32_t draw_resolution_scale_y,
+                    bool fixed_rg16_truncated_to_minus_1_to_1,
+                    bool fixed_rgba16_truncated_to_minus_1_to_1, ResolveInfo& info_out) {
   // Don't pass uninitialized values to shaders, not to leak data to frame
   // captures. Also initialize an invalid resolve to empty.
   info_out.coordinate_info.packed = 0;
@@ -776,13 +791,13 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
   // top-left rasterization rule.
   // D3D9 HACK: Vertices to use are always in vf0, and are written by the CPU.
   xenos::xe_gpu_vertex_fetch_t fetch = regs.GetVertexFetch(0);
-  if (fetch.type != xenos::FetchConstantType::kVertex || fetch.size != 3 * 2) {
+  if (fetch.type != xenos::FetchConstantType::kVertex || fetch.size != 3 * 2 ||
+      !rectangle_vertices) {
     REXGPU_ERROR("Unsupported resolve vertex buffer format");
     assert_always();
     return false;
   }
-  const float* vertices_guest =
-      reinterpret_cast<const float*>(memory.TranslatePhysical(fetch.address * sizeof(uint32_t)));
+  const float* vertices_guest = reinterpret_cast<const float*>(rectangle_vertices);
   // Most vertices have a negative half-pixel offset applied, which we reverse.
   float half_pixel_offset =
       regs.Get<reg::PA_SU_VTX_CNTL>().pix_center == xenos::PixelCenter::kD3DZero ? 0.5f : 0.0f;

@@ -597,5 +597,13 @@ bool GetResolveInfo(const RegisterFile& regs, const memory::Memory& memory,
                     uint32_t draw_resolution_scale_x, uint32_t draw_resolution_scale_y,
                     bool fixed_rg16_truncated_to_minus_1_to_1,
                     bool fixed_rgba16_truncated_to_minus_1_to_1, ResolveInfo& info_out);
+// The same with the resolve rectangle's vertices (the buffer of vertex fetch constant 0: 3
+// vertices of 2 floats, in guest byte order, as the fetch constant's endianness says) supplied by
+// the caller, for replaying recorded resolves without guest memory. Null vertices fail like an
+// unsupported vertex buffer.
+bool GetResolveInfo(const RegisterFile& regs, const void* rectangle_vertices,
+                    uint32_t draw_resolution_scale_x, uint32_t draw_resolution_scale_y,
+                    bool fixed_rg16_truncated_to_minus_1_to_1,
+                    bool fixed_rgba16_truncated_to_minus_1_to_1, ResolveInfo& info_out);
 
 }  // namespace rex::graphics::draw_util

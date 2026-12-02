@@ -706,6 +706,12 @@ void CommandProcessor::CollectObserverMemoryRanges(system::GpuDrawInfo& info) {
   // Where a resolve writes (at guest resolution; host scaling does not change guest memory).
   info.is_resolve = regs.Get<reg::RB_MODECONTROL>().edram_mode == xenos::EdramMode::kCopy;
   if (info.is_resolve) {
+    // The resolve rectangle's vertices (vertex fetch 0, written by the CPU), read by
+    // GetResolveInfo - an observer needs them to replay the resolve.
+    const xenos::xe_gpu_vertex_fetch_t rectangle = regs.GetVertexFetch(0);
+    if (rectangle.type == xenos::FetchConstantType::kVertex) {
+      add(Kind::kVertexBuffer, 0, rectangle.address << 2, rectangle.size << 2);
+    }
     draw_util::ResolveInfo resolve;
     if (draw_util::GetResolveInfo(regs, *memory_, 1, 1, false, false, resolve)) {
       add(Kind::kResolveDestination, 0, resolve.copy_dest_extent_start,
