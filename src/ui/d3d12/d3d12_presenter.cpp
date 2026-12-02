@@ -643,7 +643,9 @@ bool D3D12Presenter::RefreshGuestOutputImpl(
   // the hook wants one (made, or remade at a new size, after the GPU is done with the old one).
   Microsoft::WRL::ComPtr<ID3D12Resource>& hudless_ref = guest_output_hudless_resources_[mailbox_index];
   D3D12PresentHook* const hook = GetD3D12PresentHook();
-  if (hook && hook->WantsHudless()) {
+  // Read once: the refresher gets the copy only when it was made at this image's size just below.
+  const bool wants_hudless = hook && hook->WantsHudless();
+  if (wants_hudless) {
     if (hudless_ref) {
       const D3D12_RESOURCE_DESC desc = hudless_ref->GetDesc();
       if (desc.Width != frontbuffer_width || desc.Height != frontbuffer_height) {
@@ -664,7 +666,7 @@ bool D3D12Presenter::RefreshGuestOutputImpl(
   }
   D3D12GuestOutputRefreshContext context(
       is_8bpc_out_ref, guest_output_resource_ref.second.Get(),
-      hook && hook->WantsHudless() ? hudless_ref.Get() : nullptr);
+      wants_hudless ? hudless_ref.Get() : nullptr);
   bool refresher_succeeded = refresher(context);
   // Even if the refresher has returned false, it still might have submitted
   // some commands referencing the resource. It's better to put an excessive

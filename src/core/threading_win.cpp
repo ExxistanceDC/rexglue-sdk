@@ -102,8 +102,18 @@ void Sleep(std::chrono::microseconds duration) {
   // the system timer, so Sleep(1 ms) took about 2.2 ms - the GPU command processor's polls
   // (WAIT_REG_MEM) woke that late after the guest's value was set.
   if (duration < std::chrono::milliseconds(4)) {
-    thread_local HANDLE timer = CreateWaitableTimerExW(
-        nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    // Closed when the thread exits.
+    struct ThreadTimer {
+      HANDLE handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                             TIMER_ALL_ACCESS);
+      ~ThreadTimer() {
+        if (handle) {
+          CloseHandle(handle);
+        }
+      }
+    };
+    thread_local ThreadTimer thread_timer;
+    const HANDLE timer = thread_timer.handle;
     LARGE_INTEGER due;
     due.QuadPart = -static_cast<LONGLONG>(duration.count()) * 10;  // relative, 100 ns units
     if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {

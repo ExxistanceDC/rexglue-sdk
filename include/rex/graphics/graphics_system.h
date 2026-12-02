@@ -139,8 +139,9 @@ class GraphicsSystem : public system::IGraphicsSystem {
 
   std::atomic_flag host_gpu_loss_reported_;
 
-  // fm4 registers 5 at most (frame timing, native renderer, screenshot key, frame recorder, F10).
-  static constexpr uint32_t kMaxObservers = 8;
+  // Room to spare: a host may register one per feature (FM4ever has nine registration sites, some
+  // in its development build only). A registration past the cap is refused and logged.
+  static constexpr uint32_t kMaxObservers = 16;
   std::mutex observers_mutex_;  // serializes AddObserver
   std::atomic<system::IGpuObserver*> observers_[kMaxObservers] = {};
   std::atomic<uint32_t> observer_count_{0};
