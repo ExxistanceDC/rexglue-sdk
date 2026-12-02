@@ -770,9 +770,14 @@ bool GetResolveInfo(const RegisterFile& regs, const void* rectangle_vertices,
                     bool fixed_rg16_truncated_to_minus_1_to_1,
                     bool fixed_rgba16_truncated_to_minus_1_to_1, ResolveInfo& info_out) {
   // Don't pass uninitialized values to shaders, not to leak data to frame
-  // captures. Also initialize an invalid resolve to empty.
+  // captures. Also initialize an invalid resolve to empty - its destination too: an empty
+  // rectangle (below) returns true without reaching the extent calculation, and callers take a
+  // zero extent length as "writes nothing".
   info_out.coordinate_info.packed = 0;
   info_out.height_div_8 = 0;
+  info_out.copy_dest_base = 0;
+  info_out.copy_dest_extent_start = 0;
+  info_out.copy_dest_extent_length = 0;
 
   auto rb_copy_control = regs.Get<reg::RB_COPY_CONTROL>();
   info_out.rb_copy_control = rb_copy_control;
