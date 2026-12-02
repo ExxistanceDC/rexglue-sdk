@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <functional>
@@ -308,6 +309,16 @@ class CommandProcessor {
   // Fills info.memory_ranges (into observer_memory_ranges_) and info.is_resolve.
   void CollectObserverMemoryRanges(system::GpuDrawInfo& info);
   std::vector<system::GpuMemoryRange> observer_memory_ranges_;
+  // The guest memory of texture fetch constants seen lately (TextureCache::GetGuestMemoryRanges
+  // works out the texture's layout, which is slow, and every draw asks again for the textures of
+  // the last ones): direct-mapped by the fetch constant's dwords.
+  struct ObserverTextureRanges {
+    bool valid = false;
+    bool allow_invalid = false;  // gpu_allow_invalid_fetch_constants then
+    uint32_t fetch[6] = {};
+    uint32_t base_address = 0, base_length = 0, mips_address = 0, mips_length = 0;
+  };
+  std::array<ObserverTextureRanges, 512> observer_texture_ranges_{};
 
   Shader* active_vertex_shader_ = nullptr;
   Shader* active_pixel_shader_ = nullptr;

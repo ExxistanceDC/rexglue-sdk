@@ -757,15 +757,31 @@ void CommandProcessor::CollectObserverMemoryRanges(system::GpuDrawInfo& info) {
       add(Kind::kVertexBuffer, i, fetch.address << 2, fetch.size << 2);
     }
   }
-  // Textures either shader samples, as the texture cache would load them.
+  // Textures either shader samples, as the texture cache would load them. The ranges depend on
+  // the fetch constant alone (and on whether invalid ones are allowed): remembered by its dwords.
   const uint32_t textures = vs.texture_fetch | info.pixel_shader_usage.texture_fetch;
+  const bool allow_invalid = REXCVAR_GET(gpu_allow_invalid_fetch_constants);
   for (uint32_t i = 0; i < 32; ++i) {
     if ((textures >> i) & 1) {
-      uint32_t base_address, base_length, mips_address, mips_length;
-      TextureCache::GetGuestMemoryRanges(regs.GetTextureFetch(i), &base_address, &base_length,
-                                         &mips_address, &mips_length);
-      add(Kind::kTextureBase, i, base_address, base_length);
-      add(Kind::kTextureMips, i, mips_address, mips_length);
+      const uint32_t* fetch = &regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + i * 6];
+      uint64_t hash = 0;
+      for (uint32_t d = 0; d < 6; ++d) {
+        hash = (hash ^ fetch[d]) * 0x9E3779B97F4A7C15ull;
+        hash ^= hash >> 29;
+      }
+      ObserverTextureRanges& entry =
+          observer_texture_ranges_[size_t(hash) & (observer_texture_ranges_.size() - 1)];
+      if (!entry.valid || entry.allow_invalid != allow_invalid ||
+          std::memcmp(entry.fetch, fetch, sizeof(entry.fetch)) != 0) {
+        TextureCache::GetGuestMemoryRanges(regs.GetTextureFetch(i), &entry.base_address,
+                                           &entry.base_length, &entry.mips_address,
+                                           &entry.mips_length);
+        std::memcpy(entry.fetch, fetch, sizeof(entry.fetch));
+        entry.allow_invalid = allow_invalid;
+        entry.valid = true;
+      }
+      add(Kind::kTextureBase, i, entry.base_address, entry.base_length);
+      add(Kind::kTextureMips, i, entry.mips_address, entry.mips_length);
     }
   }
   // Where a resolve writes (at guest resolution; host scaling does not change guest memory).
