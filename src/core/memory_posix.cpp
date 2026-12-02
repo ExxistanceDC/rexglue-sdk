@@ -483,6 +483,11 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
     shm_unlink(full_path.c_str());
     return kFileMappingHandleInvalid;
   }
+  // The name is needed only to open the object: unlinked at once, its memory lives on through the
+  // descriptor and the views, and goes when the process ends however it ends. Unlinked only in
+  // CloseFileMappingHandle, an exit that skips the destructors (the game's quit, a crash, a kill)
+  // left the whole guest memory file in /dev/shm - hundreds of MB of RAM per start until a reboot.
+  shm_unlink(full_path.c_str());
   return static_cast<FileMappingHandle>(ret);
 #endif
 }
