@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <condition_variable>
@@ -391,7 +392,20 @@ class Presenter {
   // latency at one frame when the guest output thread runs ahead. Any thread.
   void KeepNextPresentQueued() { keep_next_present_queued_.store(true, std::memory_order_relaxed); }
 
+  // The image of the next RefreshGuestOutput is presented at `at` by a thread of the presenter,
+  // not at once by the guest output thread, which returns without waiting (frame interpolation
+  // without vsync: the frame's image half a frame after its in-between one). Only while the guest
+  // output thread paints (no UI drawers, no implicit vsync); otherwise as without it. A later
+  // RefreshGuestOutput presents an image still waiting first, so none is dropped or reordered.
+  // Guest output thread.
+  void PresentNextAt(std::chrono::steady_clock::time_point at) {
+    present_next_at_ = at.time_since_epoch().count();
+  }
+
  protected:
+  // Ends the thread of PresentNextAt (an image still waiting is not presented). Derived presenters
+  // call it first in their destructors, before what painting uses is destroyed.
+  void StopDeferredPresents();
   // Whether the present now made keeps the queued ones (KeepNextPresentQueued); clears the request.
   bool TakeKeepNextPresentQueued() {
     return keep_next_present_queued_.exchange(false, std::memory_order_relaxed);
@@ -957,6 +971,18 @@ class Presenter {
   // Successful presents (PaintAndPresent), see present_count().
   std::atomic<uint64_t> present_count_{0};
   std::atomic<bool> keep_next_present_queued_{false};
+  // PresentNextAt: the time asked for the next refresh (steady_clock ticks, 0: none; guest output
+  // thread only), and the image waiting for its time (0: none) with the thread presenting it.
+  int64_t present_next_at_ = 0;
+  std::mutex deferred_present_mutex_;
+  std::condition_variable deferred_present_condition_;
+  int64_t deferred_present_at_ = 0;
+  bool deferred_present_shutdown_ = false;
+  std::thread deferred_present_thread_;
+  void DeferredPresentThread();
+  // Presents the guest output image now, as RefreshGuestOutput's trigger does (paint_mode_mutex_
+  // taken here).
+  void PresentGuestOutputNow();
   // Their times: present n at [n % kPresentTimeHistory] (PresentTimesAfter).
   mutable std::mutex present_times_mutex_;
   std::array<int64_t, kPresentTimeHistory> present_times_{};

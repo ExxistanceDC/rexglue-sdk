@@ -116,6 +116,10 @@ struct GpuSwapSource {
   // mapping as `resource`, in the same kind of state), presented first; this frame follows with
   // the next present, a display refresh later with vsync. Null: none.
   void* interpolated = nullptr;
+  // With `interpolated`: how long after the in-between image this frame's image is presented, by
+  // the presenter's own thread (Presenter::PresentNextAt) so the command processor does not wait.
+  // For presents the display does not space (vsync off); 0: at once.
+  uint64_t interpolated_frame_delay_ns = 0;
 };
 
 // Receives, in command-stream order, what a GPU plugin's command processor executes: for tools and

@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <chrono>
 #include <cstdarg>
 #include <cstring>
 #include <sstream>
@@ -2013,13 +2014,21 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
 
   // Frame interpolation: an observer's in-between image (GpuSwapSource::interpolated) is
   // refreshed and presented first, in a submission of its own within the frame; the frame's
-  // image follows with the next present, which keeps the first queued.
+  // image follows with the next present, which keeps the first queued - or, with a delay
+  // (interpolated_frame_delay_ns), is presented that long after the in-between one by the
+  // presenter's thread.
   ID3D12Resource* const sources[] = {
       from_observer ? static_cast<ID3D12Resource*>(observer_source.interpolated) : nullptr,
       swap_texture_resource};
+  std::chrono::steady_clock::time_point interpolated_presented{};
   for (ID3D12Resource* source : sources) {
     if (!source) continue;
     const bool frame_end = source == swap_texture_resource;
+    if (frame_end && interpolated_presented != std::chrono::steady_clock::time_point{} &&
+        observer_source.interpolated_frame_delay_ns) {
+      presenter->PresentNextAt(interpolated_presented +
+                               std::chrono::nanoseconds(observer_source.interpolated_frame_delay_ns));
+    }
     presenter->RefreshGuestOutput(
         guest_output_width, guest_output_height, display_width, display_height,
         [this, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource = source,
@@ -2285,7 +2294,10 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
           EndSubmission(frame_end);
           return true;
         });
-    if (!frame_end && BeginSubmission(true)) presenter->KeepNextPresentQueued();
+    if (!frame_end) {
+      interpolated_presented = std::chrono::steady_clock::now();
+      if (BeginSubmission(true)) presenter->KeepNextPresentQueued();
+    }
   }
 
   // End the frame even if did not present for any reason (the image refresher

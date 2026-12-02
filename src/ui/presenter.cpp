@@ -288,6 +288,8 @@ Presenter::~Presenter() {
   // it if needed.
   assert_false(is_executing_ui_drawers_);
 
+  StopDeferredPresents();
+
 #if REX_PLATFORM_WIN32
   if (dxgi_ui_tick_thread_.joinable()) {
     {
@@ -547,10 +549,113 @@ void Presenter::PaintFromUIThread(bool force_paint) {
   }
 }
 
+void Presenter::StopDeferredPresents() {
+  {
+    std::lock_guard<std::mutex> lock(deferred_present_mutex_);
+    deferred_present_shutdown_ = true;
+    deferred_present_at_ = 0;
+  }
+  deferred_present_condition_.notify_all();
+  if (deferred_present_thread_.joinable()) deferred_present_thread_.join();
+}
+
+void Presenter::DeferredPresentThread() {
+  using Clock = std::chrono::steady_clock;
+#if REX_PLATFORM_WIN32
+  // Waits shorter than the system timer's tick need a high-resolution timer (Windows 10 1803+).
+  HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                        TIMER_ALL_ACCESS);
+#endif
+  std::unique_lock<std::mutex> lock(deferred_present_mutex_);
+  for (;;) {
+    deferred_present_condition_.wait(
+        lock, [this] { return deferred_present_shutdown_ || deferred_present_at_ != 0; });
+    if (deferred_present_shutdown_) break;
+    const int64_t at = deferred_present_at_;
+    lock.unlock();
+    // Until the time: a timer for all but the last half millisecond, then yielding.
+    for (;;) {
+      const auto left = Clock::duration(at) - Clock::now().time_since_epoch();
+      if (left <= Clock::duration::zero()) break;
+      if (left > std::chrono::microseconds(500)) {
+        const auto wait = left - std::chrono::microseconds(500);
+#if REX_PLATFORM_WIN32
+        LARGE_INTEGER due;
+        due.QuadPart =
+            -std::max<int64_t>(1, std::chrono::duration_cast<std::chrono::nanoseconds>(wait).count() / 100);
+        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
+          WaitForSingleObject(timer, INFINITE);
+          continue;
+        }
+#endif
+        std::this_thread::sleep_for(wait);
+      } else {
+        std::this_thread::yield();
+      }
+    }
+    // Presented meanwhile by a newer refresh (RefreshGuestOutput), or shut down: nothing to do.
+    // Otherwise present it, holding the lock so a newer refresh waits for this present.
+    lock.lock();
+    if (deferred_present_shutdown_) break;
+    if (deferred_present_at_ != at) continue;
+    deferred_present_at_ = 0;
+    PresentGuestOutputNow();
+  }
+#if REX_PLATFORM_WIN32
+  if (timer) CloseHandle(timer);
+#endif
+}
+
+void Presenter::PresentGuestOutputNow() {
+  // Trigger the presentation on the host.
+  PaintResult paint_result = PaintResult::kNotPresented;
+  {
+    std::lock_guard<std::mutex> paint_mode_mutex_lock(paint_mode_mutex_);
+    switch (paint_mode_) {
+      case PaintMode::kNone:
+        // Neither painting nor window paint requesting is accessible.
+        break;
+      case PaintMode::kUIThreadOnRequest:
+        // Only window paint requesting is accessible.
+        RequestPaintOrConnectionRecoveryViaWindow(true);
+        break;
+      case PaintMode::kGuestOutputThreadImmediately:
+        // Both painting and window paint requesting are accessible.
+        if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable) {
+          paint_result = PaintAndPresent(false);
+          if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedOutdated) {
+            RequestPaintOrConnectionRecoveryViaWindow(true);
+          }
+        }
+        break;
+    }
+  }
+  // Handle GPU loss when not in the middle of the function anymore, and
+  // lifecycle management from the GPU loss callback is fine on the UI thread.
+  if (host_gpu_loss_callback_) {
+    if (paint_result == PaintResult::kGpuLostResponsible) {
+      host_gpu_loss_callback_(true, false);
+    } else if (paint_result == PaintResult::kGpuLostExternally) {
+      host_gpu_loss_callback_(false, false);
+    }
+  }
+}
+
 bool Presenter::RefreshGuestOutput(
     uint32_t frontbuffer_width, uint32_t frontbuffer_height, uint32_t display_aspect_ratio_x,
     uint32_t display_aspect_ratio_y,
     std::function<bool(GuestOutputRefreshContext& context)> refresher) {
+  // An image still waiting for its time (PresentNextAt) goes out first, so none is replaced
+  // unseen.
+  {
+    std::lock_guard<std::mutex> lock(deferred_present_mutex_);
+    if (deferred_present_at_ != 0) {
+      deferred_present_at_ = 0;
+      PresentGuestOutputNow();
+    }
+  }
+  const int64_t present_at = std::exchange(present_next_at_, 0);
+
   GuestOutputProperties& writable_properties =
       guest_output_properties_[guest_output_mailbox_writable_];
   writable_properties.frontbuffer_width = frontbuffer_width;
@@ -614,38 +719,29 @@ bool Presenter::RefreshGuestOutput(
     guest_output_mailbox_writable_ = (3 - last_acquired - guest_output_mailbox_writable_) % 3;
   }
 
-  // Trigger the presentation on the host.
-  PaintResult paint_result = PaintResult::kNotPresented;
-  {
+  // Present it: at the time asked (PresentNextAt) by the presenter's thread when this thread
+  // paints and the time is still ahead, else now.
+  bool deferred = false;
+  if (present_at > std::chrono::steady_clock::now().time_since_epoch().count()) {
     std::lock_guard<std::mutex> paint_mode_mutex_lock(paint_mode_mutex_);
-    switch (paint_mode_) {
-      case PaintMode::kNone:
-        // Neither painting nor window paint requesting is accessible.
-        break;
-      case PaintMode::kUIThreadOnRequest:
-        // Only window paint requesting is accessible.
-        RequestPaintOrConnectionRecoveryViaWindow(true);
-        break;
-      case PaintMode::kGuestOutputThreadImmediately:
-        // Both painting and window paint requesting are accessible.
-        if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable) {
-          paint_result = PaintAndPresent(false);
-          if (surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedOutdated) {
-            RequestPaintOrConnectionRecoveryViaWindow(true);
-          }
+    deferred = paint_mode_ == PaintMode::kGuestOutputThreadImmediately &&
+               surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable;
+  }
+  if (deferred) {
+    {
+      std::lock_guard<std::mutex> lock(deferred_present_mutex_);
+      if (deferred_present_shutdown_) {
+        deferred = false;
+      } else {
+        if (!deferred_present_thread_.joinable()) {
+          deferred_present_thread_ = std::thread(&Presenter::DeferredPresentThread, this);
         }
-        break;
+        deferred_present_at_ = present_at;
+      }
     }
+    deferred_present_condition_.notify_all();
   }
-  // Handle GPU loss when not in the middle of the function anymore, and
-  // lifecycle management from the GPU loss callback is fine on the UI thread.
-  if (host_gpu_loss_callback_) {
-    if (paint_result == PaintResult::kGpuLostResponsible) {
-      host_gpu_loss_callback_(true, false);
-    } else if (paint_result == PaintResult::kGpuLostExternally) {
-      host_gpu_loss_callback_(false, false);
-    }
-  }
+  if (!deferred) PresentGuestOutputNow();
 
   return is_active;
 }
