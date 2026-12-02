@@ -12,6 +12,8 @@
 #pragma once
 
 #include <atomic>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -115,8 +117,28 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener 
   void OnLostFocus(rex::ui::UISetupEvent& e) override;
   void OnGotFocus(rex::ui::UISetupEvent& e) override;
 
+  // controllers_mutex_, held. Released, it posts the UI-thread work queued under it
+  // (QueueUiWorkLocked): a post reaches SDL_PushEvent, which waits for SDL's event-watch lock, so
+  // it is never made with the driver's lock held.
+  class DriverLock {
+   public:
+    explicit DriverLock(SDLInputDriver* driver) : driver_(driver), lock_(driver->controllers_mutex_) {}
+    DriverLock(DriverLock&& other) noexcept
+        : driver_(other.driver_), lock_(std::move(other.lock_)) {}
+    DriverLock(const DriverLock&) = delete;
+    DriverLock& operator=(const DriverLock&) = delete;
+    DriverLock& operator=(DriverLock&&) = delete;
+    ~DriverLock();
+
+   private:
+    SDLInputDriver* driver_;
+    std::unique_lock<std::mutex> lock_;
+  };
+
   void HandleEvent(const SDL_Event& event);
-  std::unique_lock<std::mutex> DrainAndLock();
+  DriverLock DrainAndLock();
+  // Work for the UI thread, posted once controllers_mutex_ is released.
+  void QueueUiWorkLocked(std::function<void()> work);
   void ProcessEventLocked(const SDL_Event& event);
   void OnJoystickDeviceAddedLocked(const SDL_Event& event);
   void OnJoystickDeviceRemovedLocked(const SDL_Event& event);
@@ -156,6 +178,7 @@ class SDLInputDriver final : public InputDriver, public rex::ui::WindowListener 
   std::vector<WheelExtra> wheel_extras_;
   bool haptic_initialized_ = false;
   std::mutex controllers_mutex_;
+  std::vector<std::function<void()>> ui_work_;  // under controllers_mutex_
   std::mutex event_queue_mutex_;
   std::vector<SDL_Event> pending_events_;
   // Never rewound, so a handle held past a disconnect resolves to nothing.

@@ -635,8 +635,9 @@ SDLInputDriver::WheelEntry* SDLInputDriver::FindWheel(DeviceId id) {
 }
 
 void SDLInputDriver::QueueWheelFlush(const std::shared_ptr<SdlWheel>& wheel) {
+  // Called under controllers_mutex_: posted when it is released.
   if (attached_window_ && wheel->ClaimFlush()) {
-    attached_window_->app_context().CallInUIThread([wheel]() { wheel->Flush(); });
+    QueueUiWorkLocked([wheel]() { wheel->Flush(); });
   }
 }
 
@@ -898,17 +899,38 @@ void SDLInputDriver::HandleEvent(const SDL_Event& event) {
   pending_events_.push_back(event);
 }
 
-std::unique_lock<std::mutex> SDLInputDriver::DrainAndLock() {
+SDLInputDriver::DriverLock SDLInputDriver::DrainAndLock() {
   std::vector<SDL_Event> events;
   {
     std::lock_guard<std::mutex> guard(event_queue_mutex_);
     events.swap(pending_events_);
   }
-  std::unique_lock<std::mutex> guard(controllers_mutex_);
+  DriverLock guard(this);
   for (const auto& event : events) {
     ProcessEventLocked(event);
   }
   return guard;
+}
+
+SDLInputDriver::DriverLock::~DriverLock() {
+  if (!lock_.owns_lock()) {
+    return;  // moved from
+  }
+  std::vector<std::function<void()>> work;
+  work.swap(driver_->ui_work_);
+  rex::ui::Window* window = driver_->attached_window_;
+  lock_.unlock();
+  // Posted with no driver lock held: on the UI thread a close may take
+  // controllers_mutex_ (OnClosing) while SDL holds its own locks for it.
+  for (auto& item : work) {
+    if (window) {
+      window->app_context().CallInUIThread(std::move(item));
+    }
+  }
+}
+
+void SDLInputDriver::QueueUiWorkLocked(std::function<void()> work) {
+  ui_work_.push_back(std::move(work));
 }
 
 void SDLInputDriver::ProcessEventLocked(const SDL_Event& event) {
@@ -993,7 +1015,7 @@ void SDLInputDriver::OnJoystickDeviceRemovedLocked(const SDL_Event& event) {
       auto wheel = it->wheel;
       wheels_.erase(it);
       if (attached_window_) {
-        attached_window_->app_context().CallInUIThread([wheel]() { wheel->Close(); });
+        QueueUiWorkLocked([wheel]() { wheel->Close(); });
       }
       return;
     }

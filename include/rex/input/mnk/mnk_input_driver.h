@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <queue>
 #include <string>
@@ -113,6 +114,17 @@ class MnkInputDriver final : public InputDriver,
   // Only the UI thread writes it, so only guest thread access needs the lock.
   rex::ui::Window* attached_window_ = nullptr;
 
+  // What a queued capture update reaches the driver through. DetachFromWindow
+  // cuts it, so an update still queued then does nothing. The pointer is read
+  // and written on the UI thread only; the member itself is under state_mutex_.
+  struct CaptureLink {
+    MnkInputDriver* driver = nullptr;
+  };
+  std::shared_ptr<CaptureLink> capture_link_;
+
+  // Never held across a call into SDL or a post to the UI thread: the UI thread
+  // takes it in focus and close handling, which may run while SDL holds its own
+  // locks.
   std::mutex state_mutex_;
   bool key_down_[256] = {};
 
