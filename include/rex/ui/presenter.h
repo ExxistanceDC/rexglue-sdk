@@ -379,6 +379,12 @@ class Presenter {
   // display's refresh rate, so this can exceed the guest's frame rate. Any thread.
   uint64_t present_count() const { return present_count_.load(std::memory_order_relaxed); }
 
+  // When the presents after present number `after` (as present_count() counts them) happened:
+  // std::chrono::steady_clock times in nanoseconds, oldest first, at most the last
+  // kPresentTimeHistory. For frame-pacing measurements. Any thread.
+  static constexpr size_t kPresentTimeHistory = 1024;
+  void PresentTimesAfter(uint64_t after, std::vector<int64_t>* out) const;
+
  protected:
   enum class PaintResult {
     kPresented,
@@ -940,6 +946,9 @@ class Presenter {
 
   // Successful presents (PaintAndPresent), see present_count().
   std::atomic<uint64_t> present_count_{0};
+  // Their times: present n at [n % kPresentTimeHistory] (PresentTimesAfter).
+  mutable std::mutex present_times_mutex_;
+  std::array<int64_t, kPresentTimeHistory> present_times_{};
 
   std::mutex guest_output_paint_config_mutex_;
   // UI thread: writable, guest output thread: read-only.

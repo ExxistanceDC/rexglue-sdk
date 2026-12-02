@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <utility>
 
 #include <rex/assert.h>
@@ -1494,12 +1495,28 @@ bool Presenter::InSurfaceOnMonitorFromUIThread() const {
 #endif  // XE_PLATFORM
 }
 
+void Presenter::PresentTimesAfter(uint64_t after, std::vector<int64_t>* out) const {
+  std::lock_guard<std::mutex> lock(present_times_mutex_);
+  const uint64_t n = present_count_.load(std::memory_order_relaxed);
+  uint64_t first = after + 1;
+  if (n >= kPresentTimeHistory && first < n - kPresentTimeHistory + 1) {
+    first = n - kPresentTimeHistory + 1;
+  }
+  for (uint64_t i = first; i <= n; ++i) out->push_back(present_times_[i % kPresentTimeHistory]);
+}
+
 Presenter::PaintResult Presenter::PaintAndPresent(bool execute_ui_drawers) {
   assert_false(execute_ui_drawers && !is_in_ui_thread_paint_);
   assert_true(surface_paint_connection_state_ == SurfacePaintConnectionState::kConnectedPaintable);
   PaintResult result = PaintAndPresentImpl(execute_ui_drawers);
   if (result == PaintResult::kPresented || result == PaintResult::kPresentedSuboptimal) {
-    present_count_.fetch_add(1, std::memory_order_relaxed);
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count();
+    std::lock_guard<std::mutex> lock(present_times_mutex_);
+    const uint64_t n = present_count_.load(std::memory_order_relaxed) + 1;
+    present_times_[n % kPresentTimeHistory] = now;
+    present_count_.store(n, std::memory_order_relaxed);
   }
   switch (result) {
     case PaintResult::kPresented:
