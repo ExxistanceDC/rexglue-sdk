@@ -2167,6 +2167,7 @@ void VulkanCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
 
 void VulkanCommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_t* base,
                                                    uint32_t num_registers) {
+  ++register_writes_;  // GpuDrawInfo::registers_unchanged
   if (!num_registers) {
     return;
   }

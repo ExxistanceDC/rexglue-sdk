@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cinttypes>
 #include <cmath>
@@ -361,6 +362,7 @@ uint32_t CommandProcessor::ReadRegisterValue(uint32_t index) const {
 }
 
 void CommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
+  ++register_writes_;
   RegisterFile& regs = *register_file_;
   if (index >= RegisterFile::kRegisterCount) {
     auto [it, inserted] = extended_register_values_.insert_or_assign(index, value);
@@ -523,6 +525,7 @@ void CommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
 
 void CommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_t* base,
                                              uint32_t num_registers) {
+  ++register_writes_;
   // Context registers (0x2000 up to the shader constants) have no side effects in WriteRegister
   // (only the scratch, coherency and gamma ramp registers below do, and the backends' constant
   // ranges above): stored in bulk.
@@ -543,6 +546,24 @@ void CommandProcessor::WriteRegisterRangeFromRing(memory::RingBuffer* ring, uint
     return;
   }
   memory::RingBuffer::ReadRange range = ring->BeginRead(size_t(num_registers) * sizeof(uint32_t));
+  // Context registers (0x2000 up to the shader constants) are stored in bulk by
+  // WriteRegistersFromMem in every backend (the backends' overrides only act on the constant ranges
+  // and pass the rest on unchanged): the same copy without the virtual calls - most type-0 packets
+  // and SET_CONSTANT register writes are such ranges.
+  if (base >= 0x2000 && base + num_registers <= XE_GPU_REG_SHADER_CONSTANT_000_X) {
+    ++register_writes_;
+    if (range.first_length != 0) {
+      memory::copy_and_swap(register_file_->values + base, reinterpret_cast<const uint32_t*>(range.first),
+                            range.first_length / sizeof(uint32_t));
+    }
+    if (range.second_length != 0) {
+      memory::copy_and_swap(register_file_->values + base + range.first_length / sizeof(uint32_t),
+                            reinterpret_cast<const uint32_t*>(range.second),
+                            range.second_length / sizeof(uint32_t));
+    }
+    ring->EndRead(range);
+    return;
+  }
   if (range.first_length != 0) {
     uint32_t first_count = uint32_t(range.first_length / sizeof(uint32_t));
     WriteRegistersFromMem(base, reinterpret_cast<uint32_t*>(const_cast<uint8_t*>(range.first)),
@@ -643,6 +664,7 @@ void CommandProcessor::MakeCoherent() {
                base_host + size_host, size_host, action);
 
   // Mark coherent.
+  ++register_writes_;
   regs_volatile[XE_GPU_REG_COHER_STATUS_HOST] = 0;
 }
 
@@ -753,9 +775,11 @@ void CommandProcessor::CollectObserverMemoryRanges(system::GpuDrawInfo& info) {
     add(Kind::kIndexBuffer, 0, info.index_base, info.index_length_bytes);
   }
   // Vertex buffers the vertex shader fetches from.
+  // (Set bits only, in ascending order: the same ranges in the same order as testing every index.)
   const system::GpuShaderUsage& vs = info.vertex_shader_usage;
-  for (uint32_t i = 0; i < 96; ++i) {
-    if ((vs.vertex_fetch[i >> 5] >> (i & 31)) & 1) {
+  for (uint32_t word = 0; word < 3; ++word) {
+    for (uint32_t bits = vs.vertex_fetch[word]; bits; bits &= bits - 1) {
+      const uint32_t i = word * 32 + uint32_t(std::countr_zero(bits));
       const xenos::xe_gpu_vertex_fetch_t fetch = regs.GetVertexFetch(i);
       add(Kind::kVertexBuffer, i, fetch.address << 2, fetch.size << 2);
     }
@@ -764,8 +788,9 @@ void CommandProcessor::CollectObserverMemoryRanges(system::GpuDrawInfo& info) {
   // the fetch constant alone (and on whether invalid ones are allowed): remembered by its dwords.
   const uint32_t textures = vs.texture_fetch | info.pixel_shader_usage.texture_fetch;
   const bool allow_invalid = REXCVAR_GET(gpu_allow_invalid_fetch_constants);
-  for (uint32_t i = 0; i < 32; ++i) {
-    if ((textures >> i) & 1) {
+  for (uint32_t texture_bits = textures; texture_bits; texture_bits &= texture_bits - 1) {
+    const uint32_t i = uint32_t(std::countr_zero(texture_bits));
+    {
       const uint32_t* fetch = &regs.values[XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + i * 6];
       uint64_t hash = 0;
       for (uint32_t d = 0; d < 6; ++d) {
@@ -1648,6 +1673,11 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
     REXGPU_ERROR("{}: Packet too small, can't read VGT_DRAW_INITIATOR", opcode_name);
     return false;
   }
+  // Whether any register was written since the last draw the observers saw (before this draw's
+  // own writes below).
+  const uint64_t cpu_register_writes = cpu_register_writes_.load(std::memory_order_relaxed);
+  const bool registers_unchanged = register_writes_ == register_writes_at_draw_ &&
+                                   cpu_register_writes == cpu_register_writes_at_draw_;
   reg::VGT_DRAW_INITIATOR vgt_draw_initiator;
   vgt_draw_initiator.value = reader->ReadAndSwap<uint32_t>();
   --count_remaining;
@@ -1755,6 +1785,10 @@ bool CommandProcessor::ExecutePacketType3Draw(memory::RingBuffer* reader, uint32
       }
       info.viz_query_condition = viz_query_condition;
       info.viz_query_test = viz_query_test;
+      info.registers_unchanged = registers_unchanged;
+      // This draw's own register writes are part of what the next one compares with.
+      register_writes_at_draw_ = register_writes_;
+      cpu_register_writes_at_draw_ = cpu_register_writes;
       CollectObserverMemoryRanges(info);
       NotifyObservers([&](system::IGpuObserver& o) { o.OnDraw(info); });
       observer_rendered = ObserverRendersDraws();

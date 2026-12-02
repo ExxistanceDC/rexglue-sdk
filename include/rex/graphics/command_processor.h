@@ -123,6 +123,10 @@ class CommandProcessor {
 
   void UpdateWritePointer(uint32_t value);
 
+  // The CPU wrote a GPU register (GraphicsSystem::WriteRegister, any thread): the next draw's
+  // GpuDrawInfo::registers_unchanged is false.
+  void NoteRegisterWrittenByCpu() { cpu_register_writes_.fetch_add(1, std::memory_order_relaxed); }
+
   void ExecutePacket(uint32_t ptr, uint32_t count);
 
   bool is_paused() const { return paused_; }
@@ -257,6 +261,12 @@ class CommandProcessor {
 
   std::unique_ptr<rex::thread::Event> write_ptr_index_event_;
   std::atomic<uint32_t> write_ptr_index_;
+
+  // Register writes so far (this thread's, and the CPU's), and both as of the last draw the
+  // observers saw: GpuDrawInfo::registers_unchanged.
+  uint64_t register_writes_ = 0;
+  std::atomic<uint64_t> cpu_register_writes_{0};
+  uint64_t register_writes_at_draw_ = UINT64_MAX, cpu_register_writes_at_draw_ = UINT64_MAX;
 
   // Some titles submit writes beyond the emulated register file range in PM4
   // packets. Preserve these values so dependent packet logic can still observe

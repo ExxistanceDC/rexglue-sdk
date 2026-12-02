@@ -46,6 +46,11 @@ struct GpuDrawInfo {
   // The whole register file (host-endian), as the backend sees it for this draw.
   const uint32_t* registers = nullptr;
   uint32_t register_count = 0;
+  // No register was written since the previous draw the observers saw, except this draw's own
+  // VGT_DRAW_INITIATOR, VGT_DMA_BASE and VGT_DMA_SIZE: the register file holds the previous draw's
+  // values but those. False whenever in doubt (the first draw; any register write in between, even
+  // of the same value, by a packet or by the CPU).
+  bool registers_unchanged = false;
 
   uint32_t primitive_type = 0;  // xenos::PrimitiveType
   uint32_t index_count = 0;     // VGT_DRAW_INITIATOR.num_indices
