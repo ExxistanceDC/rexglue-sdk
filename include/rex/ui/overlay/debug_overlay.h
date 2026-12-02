@@ -14,8 +14,13 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <string>
 
 namespace rex::ui {
+
+/// The debug overlay's build watermark: the app may name its own build (empty: the SDK's
+/// REXGLUE_BUILD_STAMP). Call before the overlay is first shown.
+void SetBuildStamp(std::string stamp);
 
 struct FrameStats {
   double frame_time_ms = 0;

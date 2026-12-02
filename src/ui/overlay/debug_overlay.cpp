@@ -19,6 +19,15 @@
 
 namespace rex::ui {
 
+namespace {
+std::string& BuildStamp() {
+  static std::string stamp;
+  return stamp;
+}
+}  // namespace
+
+void SetBuildStamp(std::string stamp) { BuildStamp() = std::move(stamp); }
+
 DebugOverlayDialog::DebugOverlayDialog(ImGuiDrawer* imgui_drawer, FrameStatsProvider stats_provider)
     : ImGuiDialog(imgui_drawer), stats_provider_(std::move(stats_provider)) {}
 
@@ -88,7 +97,8 @@ void DebugOverlayDialog::OnDraw(ImGuiIO& io) {
   ImGui::End();
 
   // Build stamp watermark -- centered near bottom of screen
-  auto text_size = ImGui::CalcTextSize(REXGLUE_BUILD_STAMP);
+  const char* stamp = BuildStamp().empty() ? REXGLUE_BUILD_STAMP : BuildStamp().c_str();
+  auto text_size = ImGui::CalcTextSize(stamp);
   float padding = ImGui::GetStyle().WindowPadding.x * 2.0f;
   float bottom_offset = io.DisplaySize.y * 0.03f;
   ImGui::SetNextWindowPos(ImVec2((io.DisplaySize.x - text_size.x - padding) * 0.5f,
@@ -99,7 +109,7 @@ void DebugOverlayDialog::OnDraw(ImGuiIO& io) {
                    ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoBackground |
                        ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                        ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_AlwaysAutoResize)) {
-    ImGui::TextUnformatted(REXGLUE_BUILD_STAMP);
+    ImGui::TextUnformatted(stamp);
   }
   ImGui::End();
   ImGui::PopStyleColor();
