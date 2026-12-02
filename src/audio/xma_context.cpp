@@ -10,7 +10,11 @@
 */
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <mutex>
+#include <string>
 
 #include <rex/audio/xma/context.h>
 #include <rex/audio/xma/decoder.h>
@@ -20,6 +24,7 @@
 #include <rex/memory/ring_buffer.h>
 #include <rex/platform.h>
 #include <rex/stream.h>
+#include <rex/test_switches.h>
 
 extern "C" {
 #if REX_COMPILER_MSVC
@@ -42,6 +47,135 @@ using stream::BitStream;
 
 const uint32_t XmaContext::kBitsPerPacketHeader;
 const uint32_t XmaContext::kOutputMaxSizeBytes;
+
+namespace {
+
+// Stream statistics (TestSwitch::kXmaStreamStats). Totals over all contexts since the first Work,
+// logged every 10 s. A "run-dry" is a Work after which no input buffer is valid; the next input a
+// context gets after one (or after a clear) starts a stream. It is classed by where its buffer is:
+// right after the last buffer used (contiguous: the same data carried on after an underrun); at
+// the start of the last buffer or of the stream that ran dry, split by the buffer's first packet
+// against the one seen there before - the same data read from the first frame (a restart), the
+// same data read from elsewhere in it (a seek), or new data at that address (a refilled buffer:
+// the same stream carrying on); or elsewhere (other data). The decoder still holding the last
+// frame's tail at that moment (carry_valid_) is what joins the old stream's end onto the new one.
+// A hand-off is a Work that moved to the other input buffer with input still valid: the
+// double-buffered case, which starts no stream.
+enum StatsEvent : int {
+  kStatsDryHeld,
+  kStatsDryEmpty,
+  kStatsResumeContiguous,
+  kStatsResumeRestart,
+  kStatsResumeSeek,
+  kStatsResumeRefill,
+  kStatsResumeElsewhere,
+  kStatsResumeNothingHeld,
+  kStatsClearHeld,
+  kStatsReleaseHeld,
+  kStatsHandoff,
+  kStatsError4Entered,
+  kStatsError4ClearedByTitle,
+  kStatsError4EndedByClear,
+  kStatsEventCount,
+};
+constexpr const char* kStatsEventNames[kStatsEventCount] = {
+    "ran dry, last frame held", "ran dry, nothing held", "resumed contiguous (tail held)",
+    "restarted, same data from its first frame (tail held)",
+    "same data read from elsewhere (tail held)", "same address, new data (tail held)",
+    "resumed elsewhere (tail held)",
+    "resumed, nothing held", "tail dropped by a clear", "tail dropped by a release",
+    "buffer hand-offs", "error 4 entered", "error 4 cleared by the title",
+    "error 4 ended by a clear or release"};
+constexpr int kStatsKindCount = 4;  // (stereo ? 2 : 0) + (looping ? 1 : 0)
+constexpr const char* kStatsKindNames[kStatsKindCount] = {"mono", "mono looped", "stereo",
+                                                          "stereo looped"};
+
+std::atomic<uint32_t> g_stats[kStatsEventCount][kStatsKindCount];
+std::atomic<int64_t> g_stats_error4_cleared_ns{0};
+std::atomic<int64_t> g_stats_error4_longest_ns{0};
+std::atomic<int32_t> g_stats_error4_now{0};
+std::mutex g_stats_report_mutex;
+int64_t g_stats_first_ns = 0;
+int64_t g_stats_next_report_ns = 0;
+
+bool StatsOn() {
+  static const bool on = rex::GetTestSwitch(rex::TestSwitch::kXmaStreamStats) != nullptr;
+  return on;
+}
+
+int64_t StatsNow() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+int StatsKind(const rex::audio::XMA_CONTEXT_DATA& data) {
+  return (data.is_stereo ? 2 : 0) + (data.loop_count ? 1 : 0);
+}
+
+void StatsCount(StatsEvent event, int kind) {
+  g_stats[event][kind].fetch_add(1, std::memory_order_relaxed);
+}
+
+void StatsError4Ended(int64_t since, StatsEvent how, int kind) {
+  const int64_t held = StatsNow() - since;
+  StatsCount(how, kind);
+  if (how == kStatsError4ClearedByTitle) {
+    g_stats_error4_cleared_ns.fetch_add(held, std::memory_order_relaxed);
+  }
+  int64_t longest = g_stats_error4_longest_ns.load(std::memory_order_relaxed);
+  while (held > longest &&
+         !g_stats_error4_longest_ns.compare_exchange_weak(longest, held, std::memory_order_relaxed)) {
+  }
+  g_stats_error4_now.fetch_sub(1, std::memory_order_relaxed);
+}
+
+void StatsMaybeReport() {
+  std::unique_lock<std::mutex> lock(g_stats_report_mutex, std::try_to_lock);
+  if (!lock.owns_lock()) {
+    return;
+  }
+  const int64_t now = StatsNow();
+  if (!g_stats_first_ns) {
+    g_stats_first_ns = now;
+    g_stats_next_report_ns = now + 10'000'000'000ll;
+    return;
+  }
+  if (now < g_stats_next_report_ns) {
+    return;
+  }
+  g_stats_next_report_ns += 10'000'000'000ll;
+  std::string line;
+  for (int e = 0; e < kStatsEventCount; ++e) {
+    uint32_t total = 0;
+    std::string kinds;
+    for (int k = 0; k < kStatsKindCount; ++k) {
+      const uint32_t n = g_stats[e][k].load(std::memory_order_relaxed);
+      total += n;
+      if (n) {
+        kinds += (kinds.empty() ? "" : ", ") + std::string(kStatsKindNames[k]) + " " +
+                 std::to_string(n);
+      }
+    }
+    line += "; " + std::string(kStatsEventNames[e]) + " " + std::to_string(total);
+    if (!kinds.empty()) {
+      line += " (" + kinds + ")";
+    }
+  }
+  uint32_t cleared = 0;
+  for (int k = 0; k < kStatsKindCount; ++k) {
+    cleared += g_stats[kStatsError4ClearedByTitle][k].load(std::memory_order_relaxed);
+  }
+  const int64_t cleared_ns = g_stats_error4_cleared_ns.load(std::memory_order_relaxed);
+  REXAPU_INFO("[xma stats] {:.0f} s{}; error 4 now {}, cleared by the title after {:.1f} ms on average, "
+              "longest stay {:.1f} ms",
+              (now - g_stats_first_ns) / 1e9, line,
+              g_stats_error4_now.load(std::memory_order_relaxed),
+              cleared ? cleared_ns / 1e6 / cleared : 0.0,
+              g_stats_error4_longest_ns.load(std::memory_order_relaxed) / 1e6);
+}
+
+}  // namespace
 
 XmaContext::XmaContext()
     : work_completion_event_(rex::thread::Event::CreateAutoResetEvent(false)) {}
@@ -103,6 +237,21 @@ bool XmaContext::Work() {
   auto context_ptr = memory()->TranslateVirtual(guest_ptr());
   XMA_CONTEXT_DATA data(context_ptr);
   const XMA_CONTEXT_DATA initial_data = data;
+
+  // Stream statistics: looks at the context before this Work and, through the guard, at what this
+  // Work stored; neither changes the context or the output.
+  struct StatsGuard {
+    XmaContext* context;
+    const uint8_t* ptr;
+    ~StatsGuard() {
+      if (context) {
+        context->StatsWorkEnd(ptr);
+      }
+    }
+  } stats_guard{StatsOn() ? this : nullptr, context_ptr};
+  if (stats_guard.context) {
+    StatsWorkBegin(data);
+  }
 
   if (!data.output_buffer_valid) {
     return true;
@@ -173,8 +322,97 @@ void XmaContext::Clear() {
 
   auto context_ptr = memory()->TranslateVirtual(guest_ptr());
   XMA_CONTEXT_DATA data(context_ptr);
+  if (StatsOn()) {
+    StatsReset(false);
+  }
   ClearLocked(&data);
   data.Store(context_ptr);
+}
+
+void XmaContext::StatsWorkBegin(const XMA_CONTEXT_DATA& data) {
+  if (stats_error4_since_ && data.error_status != 4) {
+    StatsError4Ended(stats_error4_since_, kStatsError4ClearedByTitle, stats_kind_);
+    stats_error4_since_ = 0;
+  }
+  stats_current_buffer_ = data.current_buffer;
+  stats_began_on_input_ = data.IsCurrentInputBufferValid();
+  if (!data.IsAnyInputBufferValid()) {
+    return;
+  }
+  stats_kind_ = StatsKind(data);
+  const uint8_t buffer =
+      data.IsCurrentInputBufferValid() ? data.current_buffer : data.current_buffer ^ 1;
+  const uint32_t start = data.GetInputBufferAddress(buffer);
+  // The buffer's first packet, hashed when a buffer address is first seen and at a stream start
+  // (FNV-1a over its 2 KB; the decoder reads the same packet next).
+  uint64_t hash = 0;
+  if (stats_dry_ || start != stats_buffer_start_) {
+    memory()->ProvidePhysicalMemory(start, kBytesPerPacket);
+    const uint8_t* packet = memory()->TranslatePhysical(start);
+    hash = 1469598103934665603ull;
+    for (uint32_t i = 0; i < kBytesPerPacket; ++i) {
+      hash = (hash ^ packet[i]) * 1099511628211ull;
+    }
+  }
+  if (stats_dry_) {
+    const bool same_as_buffer = start == stats_buffer_start_;
+    const bool same_as_stream = start == stats_stream_start_;
+    if (!carry_valid_) {
+      StatsCount(kStatsResumeNothingHeld, stats_kind_);
+    } else if (start == stats_buffer_end_) {
+      StatsCount(kStatsResumeContiguous, stats_kind_);
+    } else if (same_as_buffer || same_as_stream) {
+      const uint64_t before = same_as_buffer ? stats_buffer_hash_ : stats_stream_hash_;
+      if (hash != before) {
+        StatsCount(kStatsResumeRefill, stats_kind_);
+      } else if (data.input_buffer_read_offset <=
+                 std::max(kBitsPerPacketHeader,
+                          xma::GetPacketFrameOffset(memory()->TranslatePhysical(start)))) {
+        StatsCount(kStatsResumeRestart, stats_kind_);
+      } else {
+        StatsCount(kStatsResumeSeek, stats_kind_);
+      }
+    } else {
+      StatsCount(kStatsResumeElsewhere, stats_kind_);
+    }
+    stats_stream_start_ = start;
+    stats_stream_hash_ = hash;
+    stats_dry_ = false;
+  }
+  if (hash) {
+    stats_buffer_hash_ = hash;
+  }
+  stats_buffer_start_ = start;
+  stats_buffer_end_ = start + data.GetInputBufferPacketCount(buffer) * kBytesPerPacket;
+}
+
+void XmaContext::StatsWorkEnd(const uint8_t* context_ptr) {
+  const XMA_CONTEXT_DATA data(context_ptr);
+  const bool dry = !data.IsAnyInputBufferValid();
+  if (dry && !stats_dry_) {
+    StatsCount(carry_valid_ ? kStatsDryHeld : kStatsDryEmpty, stats_kind_);
+  } else if (!dry && stats_began_on_input_ && data.current_buffer != stats_current_buffer_) {
+    StatsCount(kStatsHandoff, stats_kind_);
+  }
+  stats_dry_ = stats_dry_ || dry;
+  if (data.error_status == 4 && !stats_error4_since_) {
+    stats_error4_since_ = StatsNow();
+    StatsCount(kStatsError4Entered, stats_kind_);
+    g_stats_error4_now.fetch_add(1, std::memory_order_relaxed);
+  }
+  StatsMaybeReport();
+}
+
+void XmaContext::StatsReset(bool release) {
+  if (carry_valid_) {
+    StatsCount(release ? kStatsReleaseHeld : kStatsClearHeld, stats_kind_);
+  }
+  if (stats_error4_since_) {
+    StatsError4Ended(stats_error4_since_, kStatsError4EndedByClear, stats_kind_);
+    stats_error4_since_ = 0;
+  }
+  stats_dry_ = true;
+  stats_buffer_start_ = stats_buffer_end_ = stats_stream_start_ = 0;
 }
 
 void XmaContext::ClearLocked(XMA_CONTEXT_DATA* data) {
@@ -221,6 +459,9 @@ void XmaContext::Release() {
   assert_true(is_allocated());
 
   set_is_allocated(false);
+  if (StatsOn()) {
+    StatsReset(true);
+  }
   ResetDecoderState();
   auto context_ptr = memory()->TranslateVirtual(guest_ptr());
   std::memset(context_ptr, 0, sizeof(XMA_CONTEXT_DATA));

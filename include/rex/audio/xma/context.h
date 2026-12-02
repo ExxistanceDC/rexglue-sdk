@@ -266,6 +266,22 @@ class XmaContext {
 
   static void ConvertFrame(const uint8_t** samples, bool is_two_channel, uint8_t* output_buffer);
 
+  // Stream statistics (TestSwitch::kXmaStreamStats, a developer test switch): read-only
+  // observations of the context around each Work, Clear and Release; the output is unchanged.
+  void StatsWorkBegin(const XMA_CONTEXT_DATA& data);
+  void StatsWorkEnd(const uint8_t* context_ptr);
+  void StatsReset(bool release);
+  bool stats_dry_ = true;              // no input buffer valid after the last Work
+  uint8_t stats_current_buffer_ = 0;   // current_buffer when the last Work began
+  bool stats_began_on_input_ = false;  // ... and it was valid (a buffer change is then a hand-off)
+  int stats_kind_ = 0;                 // stereo x looped, when the last Work began
+  uint32_t stats_buffer_start_ = 0;    // the input buffer in use when the last Work began
+  uint32_t stats_buffer_end_ = 0;
+  uint32_t stats_stream_start_ = 0;    // the first buffer after the last run-dry or clear
+  uint64_t stats_buffer_hash_ = 0;     // FNV-1a of the first packet of each, when first seen
+  uint64_t stats_stream_hash_ = 0;
+  int64_t stats_error4_since_ = 0;     // steady-clock ns when error 4 was first seen, 0 = none
+
   memory::Memory* memory_ = nullptr;
   std::unique_ptr<rex::thread::Event> work_completion_event_;
 

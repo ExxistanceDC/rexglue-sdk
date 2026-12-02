@@ -31,6 +31,9 @@ enum class TestSwitch : uint32_t {
   kVulkanPipelineStats,
   // VulkanDevice: VK_KHR_fragment_shader_barycentric enabled unless set to a number other than 1.
   kVulkanWrapPs,
+  // XmaContext: count stream starts, ends and error-4 stays and log the totals every 10 s; the
+  // decoder's output is unchanged.
+  kXmaStreamStats,
   kCount,
 };
 
