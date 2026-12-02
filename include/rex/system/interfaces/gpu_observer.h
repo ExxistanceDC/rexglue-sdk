@@ -58,7 +58,7 @@ struct GpuDrawInfo {
   uint32_t index_format = 0;        // xenos::IndexFormat: 0 = 16-bit, 1 = 32-bit
   uint32_t index_endianness = 0;    // xenos::Endian
 
-  // Shaders bound for the draw (microcode as stored by the guest, big-endian dwords); null if
+  // Shaders bound for the draw (microcode as the SDK's Shader keeps it: host byte order); null if
   // none is bound.
   const uint32_t* vertex_shader_ucode = nullptr;
   uint32_t vertex_shader_dwords = 0;
