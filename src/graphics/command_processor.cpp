@@ -28,6 +28,7 @@
 #include <rex/chrono/clock.h>
 #include <rex/graphics/command_processor.h>
 #include <rex/graphics/flags.h>
+#include <rex/graphics/format/ucode.h>
 #include <rex/graphics/gpu_writes.h>
 #include <rex/graphics/graphics_system.h>
 #include <rex/graphics/pipeline/texture/cache.h>
@@ -1941,6 +1942,55 @@ bool CommandProcessor::ExecutePacketType3_SET_SHADER_CONSTANTS(memory::RingBuffe
   return true;
 }
 
+// The dwords a program's exec blocks reach: its control flow (at the start, up to the first exec's
+// instructions) read from `guest_dwords` (guest byte order), of which `available` are there.
+static uint32_t GetShaderProgramDwords(const uint32_t* guest_dwords, uint32_t available) {
+  uint32_t cf_pair_bound = available / 3;
+  uint32_t end = 0;
+  for (uint32_t i = 0; i < cf_pair_bound; ++i) {
+    uint32_t dwords[3];
+    for (uint32_t j = 0; j < 3; ++j) dwords[j] = rex::byte_swap(guest_dwords[i * 3 + j]);
+    ucode::ControlFlowInstruction cf_ab[2];
+    ucode::UnpackControlFlowInstructions(dwords, cf_ab);
+    for (const ucode::ControlFlowInstruction& cf : cf_ab) {
+      if (!ucode::IsControlFlowOpcodeExec(cf.opcode())) continue;
+      cf_pair_bound = std::min(cf_pair_bound, cf.exec.address());
+      end = std::max(end, (cf.exec.address() + cf.exec.count()) * 3);
+    }
+  }
+  return end;
+}
+
+Shader* CommandProcessor::LoadShaderInstructions(xenos::ShaderType shader_type,
+                                                 uint32_t guest_address,
+                                                 const uint32_t* host_address, uint32_t start,
+                                                 uint32_t size_dwords) {
+  const uint32_t stage = shader_type == xenos::ShaderType::kPixel ? 1 : 0;
+  std::vector<uint32_t>& memory = instruction_memory_[stage];
+  const uint32_t end = start + size_dwords;
+  if (memory.size() < end) memory.resize(end);
+  std::memcpy(memory.data() + start, host_address, size_dwords * sizeof(uint32_t));
+  uint32_t& written = instruction_memory_written_[stage];
+  written = std::max(written, end);
+  // A whole program (nearly every load): the shader from the load's own microcode, as always.
+  if (!start && GetShaderProgramDwords(host_address, size_dwords) <= size_dwords) {
+    return LoadShader(shader_type, guest_address, host_address, size_dwords);
+  }
+  // A part of one - FM4 reloads only the start of some programs: the program as the
+  // instruction memory now holds it. Without that, its exec blocks would run past the microcode.
+  const uint32_t program_dwords = std::max(end, GetShaderProgramDwords(memory.data(), written));
+  const bool complete = program_dwords <= written;
+  if (partial_shader_loads_ < 8) {
+    REXGPU_INFO("Shader load: dwords {}-{} of a {} {}-dword program{}", start, end,
+                stage ? "pixel" : "vertex", program_dwords,
+                complete ? ", the rest from the instruction memory"
+                         : " not all loaded before (left as loaded)");
+  }
+  ++partial_shader_loads_;
+  if (!complete) return LoadShader(shader_type, guest_address, host_address, size_dwords);
+  return LoadShader(shader_type, guest_address, memory.data(), program_dwords);
+}
+
 bool CommandProcessor::ExecutePacketType3_IM_LOAD(memory::RingBuffer* reader, uint32_t packet,
                                                   uint32_t count) {
   SCOPE_profile_cpu_f("gpu");
@@ -1952,11 +2002,11 @@ bool CommandProcessor::ExecutePacketType3_IM_LOAD(memory::RingBuffer* reader, ui
   uint32_t start_size = reader->ReadAndSwap<uint32_t>();
   uint32_t start = start_size >> 16;
   uint32_t size_dwords = start_size & 0xFFFF;  // dwords
-  assert_true(start == 0);
 
   memory_->ProvidePhysicalMemory(addr, size_dwords * sizeof(uint32_t));
-  auto shader =
-      LoadShader(shader_type, addr, memory_->TranslatePhysical<uint32_t*>(addr), size_dwords);
+  auto shader = LoadShaderInstructions(shader_type, addr,
+                                       memory_->TranslatePhysical<uint32_t*>(addr), start,
+                                       size_dwords);
   switch (shader_type) {
     case xenos::ShaderType::kVertex:
       active_vertex_shader_ = shader;
@@ -1982,11 +2032,11 @@ bool CommandProcessor::ExecutePacketType3_IM_LOAD_IMMEDIATE(memory::RingBuffer* 
   uint32_t start_size = dword1;
   uint32_t start = start_size >> 16;
   uint32_t size_dwords = start_size & 0xFFFF;  // dwords
-  assert_true(start == 0);
   assert_true(reader->read_count() >= size_dwords * 4);
   assert_true(count - 2 >= size_dwords);
-  auto shader = LoadShader(shader_type, uint32_t(reader->read_ptr()),
-                           reinterpret_cast<uint32_t*>(reader->read_ptr()), size_dwords);
+  auto shader =
+      LoadShaderInstructions(shader_type, uint32_t(reader->read_ptr()),
+                             reinterpret_cast<uint32_t*>(reader->read_ptr()), start, size_dwords);
   switch (shader_type) {
     case xenos::ShaderType::kVertex:
       active_vertex_shader_ = shader;

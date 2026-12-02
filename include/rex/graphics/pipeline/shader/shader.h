@@ -878,6 +878,10 @@ class Shader {
   // (each corresponds to 3 dwords).
   uint32_t cf_pair_index_bound() const { return cf_pair_index_bound_; }
 
+  // Whether an exec block reaches past the microcode (a part of a program, loaded alone): its
+  // instructions there are not known, so the shader is not translated.
+  bool is_ucode_truncated() const { return ucode_truncated_; }
+
   // Upper bound of temporary registers addressed statically by the shader -
   // highest static register address + 1, or 0 if no registers referenced this
   // way. SQ_PROGRAM_CNTL is not always reliable - some draws (like single point
@@ -1026,6 +1030,7 @@ class Shader {
   ConstantRegisterMap constant_register_map_ = {};
   std::set<uint32_t> label_addresses_;
   uint32_t cf_pair_index_bound_ = 0;
+  bool ucode_truncated_ = false;
   uint32_t register_static_address_bound_ = 0;
   uint32_t writes_interpolators_ = 0;
   uint32_t writes_point_size_edge_flag_kill_vertex_ = 0;

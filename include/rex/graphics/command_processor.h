@@ -223,6 +223,11 @@ class CommandProcessor {
 
   virtual Shader* LoadShader(xenos::ShaderType shader_type, uint32_t guest_address,
                              const uint32_t* host_address, uint32_t dword_count) = 0;
+  // IM_LOAD / IM_LOAD_IMMEDIATE: `size_dwords` of microcode into the stage's instruction memory at
+  // `start`, then the program there as the active shader.
+  Shader* LoadShaderInstructions(xenos::ShaderType shader_type, uint32_t guest_address,
+                                 const uint32_t* host_address, uint32_t start,
+                                 uint32_t size_dwords);
 
   virtual bool IssueDraw(xenos::PrimitiveType prim_type, uint32_t index_count,
                          IndexBufferInfo* index_buffer_info, bool major_mode_explicit) = 0;
@@ -332,6 +337,12 @@ class CommandProcessor {
 
   Shader* active_vertex_shader_ = nullptr;
   Shader* active_pixel_shader_ = nullptr;
+  // A copy of each stage's instruction memory (vertex, pixel; guest byte order) as the loads left
+  // it, and the end of what has been written to it. The guest's Direct3D can reload only the start
+  // of a program whose rest is still there from an earlier load.
+  std::vector<uint32_t> instruction_memory_[2];
+  uint32_t instruction_memory_written_[2] = {};
+  uint32_t partial_shader_loads_ = 0;
 
   bool paused_ = false;
 

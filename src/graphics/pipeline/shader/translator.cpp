@@ -68,6 +68,9 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer) {
       const ControlFlowInstruction& cf = cf_ab[j];
       if (IsControlFlowOpcodeExec(cf.opcode())) {
         cf_pair_index_bound_ = std::min(cf_pair_index_bound_, cf.exec.address());
+        if ((cf.exec.address() + cf.exec.count()) * 3 > ucode_data_.size()) {
+          ucode_truncated_ = true;
+        }
       }
       switch (cf.opcode()) {
         case ControlFlowOpcode::kCondCall:
@@ -353,7 +356,8 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
   ParsedAluInstruction previous_alu;
   bool previous_alu_valid = false;
   for (uint32_t instr_offset = instr.instruction_address;
-       instr_offset < instr.instruction_address + instr.instruction_count;
+       instr_offset < instr.instruction_address + instr.instruction_count &&
+       (instr_offset + 1) * 3 <= ucode_data_.size();
        ++instr_offset, sequence >>= 2) {
     ucode_disasm_buffer.AppendFormat("/* {:4d}   */ ", instr_offset);
     if (sequence & 0b10) {
@@ -709,6 +713,11 @@ bool ShaderTranslator::TranslateAnalyzedShader(Shader::Translation& translation)
 
   Reset();
 
+  // The same verdict every time instead of whatever memory lies past the microcode.
+  if (shader.is_ucode_truncated()) {
+    EmitTranslationError("An exec block reaches past the end of the microcode");
+  }
+
   register_count_ = shader.register_static_address_bound();
   if (shader.uses_register_dynamic_addressing()) {
     // An array of registers at the end of the r# space may be dynamically
@@ -979,9 +988,11 @@ void ShaderTranslator::TranslateExecInstructions(const ParsedExecInstruction& in
           : 0;
 
   const uint32_t* ucode_dwords = current_shader().ucode_data().data();
+  const size_t ucode_dword_count = current_shader().ucode_data().size();
   uint32_t sequence = instr.sequence;
   for (uint32_t instr_offset = instr.instruction_address;
-       instr_offset < instr.instruction_address + instr.instruction_count;
+       instr_offset < instr.instruction_address + instr.instruction_count &&
+       (instr_offset + 1) * 3 <= ucode_dword_count;
        ++instr_offset, sequence >>= 2) {
     const uint32_t* op_ptr = ucode_dwords + instr_offset * 3;
     if (sequence & 0b01) {
