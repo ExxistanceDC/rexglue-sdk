@@ -14,8 +14,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <filesystem>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -253,28 +255,56 @@ bool CodegenWriter::write(bool force) {
 
   REXCODEGEN_TRACE("Recompiling {} functions...", functions.size());
 
-  std::vector<std::string> bodies;
-  std::vector<FunctionSize> sizes;
-  std::vector<std::unordered_set<std::string>> references;
-  bodies.reserve(functions.size());
-  sizes.reserve(functions.size());
-  references.reserve(functions.size());
+  std::vector<std::string> bodies(functions.size());
+  std::vector<FunctionSize> sizes(functions.size());
+  std::vector<std::unordered_set<std::string>> references(functions.size());
 
+  // Each function's C++ is emitted on its own (emitCpp is const and reads only the graph, the
+  // binary and the config), so the functions are shared out to worker threads, each with its own
+  // EmitContext, and every result lands at the function's index: the files are put together in
+  // the same order as before, byte for byte. Workers take small runs of the list from a shared
+  // counter, so long functions do not leave the others waiting.
   const size_t maxFileBytes = REXCVAR_GET(max_file_size_bytes);
-  std::unordered_set<std::string> referenced;
-  emitCtx.referenced = &referenced;
-  for (const auto* fn : functions) {
-    referenced.clear();
-    std::string code = fn->emitCpp(emitCtx);
-    if (code.size() > maxFileBytes) {
-      REXCODEGEN_WARN("Function 0x{:08X} is {} bytes, exceeds max_file_size_bytes ({})", fn->base(),
-                      code.size(), maxFileBytes);
+  size_t jobs = REXCVAR_GET(codegen_jobs);
+  if (jobs == 0)
+    jobs = std::max(1u, std::thread::hardware_concurrency());
+  jobs = std::min(jobs, std::max<size_t>(1, functions.size()));
+  constexpr size_t kRun = 32;
+  std::atomic<size_t> next{0};
+  auto worker = [&]() {
+    EmitContext workerCtx = emitCtx;
+    std::unordered_set<std::string> referenced;
+    workerCtx.referenced = &referenced;
+    while (true) {
+      const size_t first = next.fetch_add(kRun, std::memory_order_relaxed);
+      if (first >= functions.size())
+        break;
+      const size_t last = std::min(first + kRun, functions.size());
+      for (size_t i = first; i < last; ++i) {
+        const auto* fn = functions[i];
+        referenced.clear();
+        std::string code = fn->emitCpp(workerCtx);
+        if (code.size() > maxFileBytes) {
+          REXCODEGEN_WARN("Function 0x{:08X} is {} bytes, exceeds max_file_size_bytes ({})",
+                          fn->base(), code.size(), maxFileBytes);
+        }
+        sizes[i] = {static_cast<uint32_t>(fn->base()), code.size()};
+        bodies[i] = std::move(code);
+        references[i] = referenced;
+      }
     }
-    sizes.push_back({static_cast<uint32_t>(fn->base()), code.size()});
-    bodies.push_back(std::move(code));
-    references.push_back(referenced);
+  };
+  if (jobs <= 1) {
+    worker();
+  } else {
+    std::vector<std::thread> threads;
+    threads.reserve(jobs - 1);
+    for (size_t t = 1; t < jobs; ++t)
+      threads.emplace_back(worker);
+    worker();
+    for (auto& t : threads)
+      t.join();
   }
-  emitCtx.referenced = nullptr;
 
   auto partition = OutputPartition::Load(outputPath / kPartitionFileName);
   auto buckets = partition.Assign(sizes, maxFileBytes);

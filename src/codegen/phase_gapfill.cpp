@@ -11,7 +11,9 @@
 
 #include "ppc/instruction.h"
 
+#include <algorithm>
 #include <unordered_set>
+#include <vector>
 
 #include <rex/codegen/phases.h>
 #include "phase_helpers.h"
@@ -35,29 +37,64 @@ namespace {
 // GapFill to register uncovered code regions
 //=============================================================================
 
+// What GapFill reads from the code itself, the same in every pass: decoded once per GapFill call
+// instead of once per pass (the scan decoded every instruction twice per pass, and GapFill repeats
+// until nothing new appears).
+struct GapScanCache {
+  // Per code region, in address order, each blr and each `b` with a target, up to the first
+  // address that does not translate (where the old per-pass walk stopped).
+  struct Terminator {
+    uint32_t addr;
+    bool isReturn;
+    uint32_t target;  // the `b`'s target when !isReturn
+  };
+  std::vector<std::vector<Terminator>> terminators;
+  // Targets of non-linking branches (b/bc) anywhere in code.
+  std::unordered_set<uint32_t> jumpTargets;
+};
+
+GapScanCache buildGapScanCache(const std::vector<CodeRegion>& regions, const BinaryView& binary) {
+  GapScanCache cache;
+  cache.terminators.resize(regions.size());
+  for (size_t r = 0; r < regions.size(); ++r) {
+    const auto& region = regions[r];
+    for (uint32_t addr = region.start; addr < region.end; addr += 4) {
+      const uint8_t* data = binary.translate(addr);
+      if (!data)
+        break;
+      auto insn = decode_instruction(addr, load_and_swap<uint32_t>(data));
+      if (insn.is_return()) {
+        cache.terminators[r].push_back({addr, true, 0});
+      } else if (insn.opcode == Opcode::b && insn.branch_target.has_value()) {
+        cache.terminators[r].push_back({addr, false, insn.branch_target.value()});
+      }
+      if (insn.branch_target.has_value() && !insn.is_call() &&
+          (insn.opcode == Opcode::b || insn.is_conditional())) {
+        cache.jumpTargets.insert(insn.branch_target.value());
+      }
+    }
+  }
+  return cache;
+}
+
 // Split a code region into function segments based on terminators (blr, tail calls).
 std::vector<CodeRegion> splitRegionOnTerminators(
-    const CodeRegion& region, const BinaryView& binary,
+    const CodeRegion& region, const std::vector<GapScanCache::Terminator>& terminators,
     const std::unordered_set<uint32_t>& knownCallables) {
   std::vector<CodeRegion> segments;
   uint32_t segmentStart = region.start;
 
-  for (uint32_t addr = region.start; addr < region.end; addr += 4) {
-    const uint8_t* data = binary.translate(addr);
-    if (!data)
-      break;
-
-    uint32_t raw = load_and_swap<uint32_t>(data);
-    auto decoded = decode_instruction(addr, raw);
+  for (const auto& t : terminators) {
+    const uint32_t addr = t.addr;
     bool shouldSplit = false;
     const char* reason = nullptr;
 
     // Check for terminators
-    if (decoded.is_return()) {
+    if (t.isReturn) {
       shouldSplit = true;
       reason = "blr";
-    } else if (decoded.opcode == Opcode::b && decoded.branch_target.has_value()) {
-      uint32_t target = decoded.branch_target.value();
+    } else {
+      uint32_t target = t.target;
       // Don't split on tail recursion (branch to own segment start)
       if (target != segmentStart && knownCallables.contains(target)) {
         shouldSplit = true;
@@ -119,7 +156,7 @@ bool looksLikeExceptionData(const BinaryView& binary, const FunctionGraph& graph
   return false;
 }
 
-size_t gapFillCodeRegions(CodegenContext& ctx) {
+size_t gapFillCodeRegions(CodegenContext& ctx, const GapScanCache& cache) {
   REXCODEGEN_TRACE("Analyze: checking for uncovered code regions...");
 
   auto& graph = ctx.graph;
@@ -134,19 +171,7 @@ size_t gapFillCodeRegions(CodegenContext& ctx) {
 
   // Targets of non-linking branches (b/bc) anywhere in code. Such an address is a label inside
   // some function (often right after an unconditional `b`), never a function a pointer reaches.
-  std::unordered_set<uint32_t> jumpTargets;
-  for (const auto& region : scan.codeRegions) {
-    for (uint32_t addr = region.start; addr < region.end; addr += 4) {
-      const uint8_t* data = binary.translate(addr);
-      if (!data)
-        break;
-      auto insn = decode_instruction(addr, load_and_swap<uint32_t>(data));
-      if (insn.branch_target.has_value() && !insn.is_call() &&
-          (insn.opcode == Opcode::b || insn.is_conditional())) {
-        jumpTargets.insert(insn.branch_target.value());
-      }
-    }
-  }
+  const auto& jumpTargets = cache.jumpTargets;
 
   // Jump tables stored inline in code (right after the bctr) are data owned by their function
   // even though no block covers them. Collect those whose 32-bit entries match the recovered
@@ -174,9 +199,10 @@ size_t gapFillCodeRegions(CodegenContext& ctx) {
   size_t gapsFound = 0;
   size_t segmentsCreated = 0;
 
-  for (const auto& region : scan.codeRegions) {
+  for (size_t r = 0; r < scan.codeRegions.size(); ++r) {
+    const auto& region = scan.codeRegions[r];
     // Split region on terminators (blr, tail calls), then check each segment
-    auto segments = splitRegionOnTerminators(region, binary, knownCallables);
+    auto segments = splitRegionOnTerminators(region, cache.terminators[r], knownCallables);
 
     for (const auto& segment : segments) {
       // Start at the first address no function owns. A segment that begins inside an existing
@@ -228,23 +254,39 @@ void cleanupAbsorbedGapFills(CodegenContext& ctx) {
   auto& graph = ctx.graph;
   std::vector<uint32_t> toRemove;
 
+  // A GAP_FILL function is removed when another function's blocks contain its entry: absorbed by a
+  // higher authority, or by a GAP_FILL function at a lower address. containsAddress needs
+  // base <= addr, and another function's base is never addr, so both cases come to "a function
+  // with a lower base contains addr". Instead of asking every function for every GAP_FILL entry
+  // (once per gap-fill pass), the functions are sorted by base with the running maximum of their
+  // ends: only those whose range can still reach addr are asked, with the same containsAddress.
+  std::vector<const FunctionNode*> byBase;
+  byBase.reserve(graph.functions().size());
+  for (const auto& [addr, node] : graph.functions()) {
+    byBase.push_back(node.get());
+  }
+  std::sort(byBase.begin(), byBase.end(),
+            [](const FunctionNode* a, const FunctionNode* b) { return a->base() < b->base(); });
+  std::vector<uint64_t> reach(byBase.size());
+  uint64_t farthest = 0;
+  for (size_t i = 0; i < byBase.size(); ++i) {
+    farthest = std::max(farthest, uint64_t(byBase[i]->base()) + byBase[i]->size());
+    reach[i] = farthest;
+  }
+
   for (const auto& [addr, node] : graph.functions()) {
     if (node->authority() != FunctionAuthority::GAP_FILL)
       continue;
 
-    for (const auto& [otherAddr, otherNode] : graph.functions()) {
-      if (otherAddr == addr)
-        continue;
-      if (!otherNode->containsAddress(addr))
-        continue;
-
-      // This GAP_FILL is inside another function's blocks
-      if (otherNode->authority() != FunctionAuthority::GAP_FILL) {
-        // Absorbed by higher authority - remove
-        toRemove.push_back(addr);
+    // The functions with a base below addr are [0, i); walk back while one can still reach addr.
+    size_t i = std::lower_bound(byBase.begin(), byBase.end(), addr,
+                                [](const FunctionNode* f, uint32_t a) { return f->base() < a; }) -
+               byBase.begin();
+    while (i > 0) {
+      --i;
+      if (reach[i] <= addr)
         break;
-      } else if (otherAddr < addr) {
-        // Both GAP_FILL, other has lower address - it survives
+      if (byBase[i]->containsAddress(addr)) {
         toRemove.push_back(addr);
         break;
       }
@@ -270,8 +312,9 @@ VoidResult GapFill(CodegenContext& ctx, ProgressReporter* reporter) {
   // leave more unowned code behind it (e.g. a run of C++ dynamic-initializer stubs that each end
   // in a tail call to a routine not yet known as a function). Repeat until nothing new appears.
   constexpr int kMaxPasses = 64;
+  const GapScanCache cache = buildGapScanCache(ctx.scan.codeRegions, ctx.binary());
   for (int pass = 0; pass < kMaxPasses; ++pass) {
-    size_t created = gapFillCodeRegions(ctx);
+    size_t created = gapFillCodeRegions(ctx, cache);
     if (created == 0)
       break;
 

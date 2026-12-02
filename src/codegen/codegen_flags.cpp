@@ -23,6 +23,12 @@ REXCVAR_DEFINE_UINT32(max_file_size_bytes, 1048576, "Codegen",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly)
     .range(65536, 67108864);
 
+REXCVAR_DEFINE_UINT32(codegen_jobs, 0, "Codegen",
+                      "Threads that emit the C++ of the functions (0 = one per hardware thread); "
+                      "the output is the same for any value")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly)
+    .range(0, 1024);
+
 REXCVAR_DEFINE_UINT32(progress_log_frequency, 100, "Codegen",
                       "Log progress every N functions")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly)

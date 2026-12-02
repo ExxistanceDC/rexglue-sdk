@@ -196,6 +196,10 @@ class FunctionGraph {
   std::map<uint32_t, FunctionNode*>
       functionsByBase_;  // sorted by base for O(log f) interval lookup
   std::unordered_map<uint32_t, bool> functionHasXrefs_;  // entry -> hasXrefs
+  // Jump target -> the entries of the functions that were given an unresolved jump to it
+  // (addUnresolvedJumpToFunction), in that order. A superset of the functions still waiting on
+  // the target: notifyFunctionAdded asks only these instead of every function.
+  std::unordered_map<uint32_t, std::vector<uint32_t>> waitingOn_;
   std::vector<std::pair<uint32_t, uint32_t>> chunks_;    // base, size pairs
   MemoryReader memoryReader_;
 

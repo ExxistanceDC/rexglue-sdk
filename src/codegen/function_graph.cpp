@@ -963,6 +963,9 @@ void FunctionGraph::addUnresolvedJumpToFunction(uint32_t entry, uint32_t site, u
 
   // Not resolvable yet - add as unresolved
   node->addUnresolvedJump(site, target, isCall, conditional);
+  auto& waiting = waitingOn_[target];
+  if (waiting.empty() || waiting.back() != entry)
+    waiting.push_back(entry);
   REXCODEGEN_TRACE("FunctionGraph: added unresolved {} 0x{:08X}->0x{:08X} to function 0x{:08X}",
                    isCall ? "call" : "jump", site, target, entry);
 }
@@ -1284,8 +1287,19 @@ TargetKind FunctionGraph::classifyTarget(uint32_t target, uint32_t callerAddr,
 }
 
 void FunctionGraph::notifyFunctionAdded(FunctionNode* newFunction) {
-  for (auto& [base, node] : functions_) {
-    if (node.get() != newFunction && node->isPending()) {
+  // Only a function with an unresolved jump to the new entry is changed by tryResolveAgainst, and
+  // each one only on itself, so asking just those (waitingOn_) gives the same result as walking
+  // every function. An entry listed again or no longer waiting is a no-op: its jumps to the target
+  // were resolved the first time, or it was removed or sealed since.
+  auto it = waitingOn_.find(newFunction->base());
+  if (it == waitingOn_.end())
+    return;
+  for (uint32_t base : it->second) {
+    auto f = functions_.find(base);
+    if (f == functions_.end())
+      continue;
+    FunctionNode* node = f->second.get();
+    if (node != newFunction && node->isPending()) {
       node->tryResolveAgainst(newFunction);
     }
   }
