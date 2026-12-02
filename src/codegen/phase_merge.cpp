@@ -17,33 +17,15 @@
 
 #include "codegen_logging.h"
 #include "phase_helpers.h"
-#include "ppc/instruction.h"
 #include <rex/memory/utils.h>
 
 #include <algorithm>
 
-using rex::codegen::ppc::decode_instruction;
-using rex::codegen::ppc::Opcode;
 using rex::memory::load_and_swap;
 
 namespace rex::codegen {
 
 namespace {
-
-// True if the word before `addr` ends whatever precedes it (blr, bctr, unconditional b, or zero
-// padding), so `addr` can begin a function rather than sit in the middle of one.
-bool startsAfterTerminator(const BinaryView& binary, uint32_t addr) {
-  const uint8_t* prev = binary.translate(addr - 4);
-  if (!prev)
-    return true;
-  uint32_t raw = load_and_swap<uint32_t>(prev);
-  if (raw == 0)
-    return true;
-  auto insn = decode_instruction(addr - 4, raw);
-  if (insn.is_call() || insn.is_conditional())
-    return false;
-  return insn.is_return() || insn.is_indirect_branch() || insn.opcode == Opcode::b;
-}
 
 // Frameless leaf functions (this-adjusting thunks, accessor stubs) have no .pdata entry, and when
 // they are only ever reached by tail branches nothing registers them, leaving the branch

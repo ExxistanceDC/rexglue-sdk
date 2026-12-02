@@ -119,7 +119,7 @@ bool looksLikeExceptionData(const BinaryView& binary, const FunctionGraph& graph
   return false;
 }
 
-void gapFillCodeRegions(CodegenContext& ctx) {
+size_t gapFillCodeRegions(CodegenContext& ctx) {
   REXCODEGEN_TRACE("Analyze: checking for uncovered code regions...");
 
   auto& graph = ctx.graph;
@@ -132,6 +132,45 @@ void gapFillCodeRegions(CodegenContext& ctx) {
     knownCallables.insert(addr);
   }
 
+  // Targets of non-linking branches (b/bc) anywhere in code. Such an address is a label inside
+  // some function (often right after an unconditional `b`), never a function a pointer reaches.
+  std::unordered_set<uint32_t> jumpTargets;
+  for (const auto& region : scan.codeRegions) {
+    for (uint32_t addr = region.start; addr < region.end; addr += 4) {
+      const uint8_t* data = binary.translate(addr);
+      if (!data)
+        break;
+      auto insn = decode_instruction(addr, load_and_swap<uint32_t>(data));
+      if (insn.branch_target.has_value() && !insn.is_call() &&
+          (insn.opcode == Opcode::b || insn.is_conditional())) {
+        jumpTargets.insert(insn.branch_target.value());
+      }
+    }
+  }
+
+  // Jump tables stored inline in code (right after the bctr) are data owned by their function
+  // even though no block covers them. Collect those whose 32-bit entries match the recovered
+  // targets so the gap walk below never mistakes a table for an unowned function.
+  std::unordered_set<uint32_t> inlineTableWords;
+  for (const auto& [addr, node] : graph.functions()) {
+    for (const auto& jt : node->jumpTables()) {
+      bool matches = !jt.targets.empty();
+      for (size_t i = 0; matches && i < jt.targets.size(); ++i) {
+        const uint8_t* entry = binary.translate(jt.tableAddress + static_cast<uint32_t>(i) * 4);
+        matches = entry && load_and_swap<uint32_t>(entry) == jt.targets[i];
+      }
+      if (!matches)
+        continue;
+      for (size_t i = 0; i < jt.targets.size(); ++i) {
+        inlineTableWords.insert(jt.tableAddress + static_cast<uint32_t>(i) * 4);
+      }
+    }
+  }
+  auto owned = [&](uint32_t a) {
+    return graph.isEntryPoint(a) || graph.getFunctionContaining(a) != nullptr ||
+           inlineTableWords.contains(a);
+  };
+
   size_t gapsFound = 0;
   size_t segmentsCreated = 0;
 
@@ -140,24 +179,32 @@ void gapFillCodeRegions(CodegenContext& ctx) {
     auto segments = splitRegionOnTerminators(region, binary, knownCallables);
 
     for (const auto& segment : segments) {
-      // Skip if this segment's start is already a registered function entry
-      if (graph.isEntryPoint(segment.start))
-        continue;
-
-      // Skip if this segment's start is inside another function
-      if (auto* containingFunc = graph.getFunctionContaining(segment.start)) {
-        continue;
+      // Start at the first address no function owns. A segment that begins inside an existing
+      // function can still end in unowned code after that function's last block: a frameless
+      // leaf with no .pdata that is only reached through a function pointer. Skipping the whole
+      // segment left such code unregistered, and calling it through the pointer was fatal.
+      uint32_t start = segment.start;
+      while (start < segment.end && owned(start)) {
+        start += 4;
       }
+      if (start >= segment.end)
+        continue;
+      // Past an owned prefix, only a boundary right after a terminator that nothing jumps to can
+      // start a function; anything else is the unowned middle of real code and is better
+      // reported than guessed.
+      if (start != segment.start &&
+          (!startsAfterTerminator(binary, start) || jumpTargets.contains(start)))
+        continue;
 
       // Skip if this looks like exception handler data (handler ptr + rdata ptr)
-      if (looksLikeExceptionData(binary, graph, segment.start))
+      if (looksLikeExceptionData(binary, graph, start))
         continue;
 
-      uint32_t segmentSize = segment.size();
-      graph.addFunction(segment.start, segmentSize, FunctionAuthority::GAP_FILL, false);
+      uint32_t segmentSize = segment.end - start;
+      graph.addFunction(start, segmentSize, FunctionAuthority::GAP_FILL, false);
 
-      REXCODEGEN_TRACE("GapFill: registered sub_{:08X} (0x{:08X}-0x{:08X}, {} bytes)",
-                       segment.start, segment.start, segment.end, segmentSize);
+      REXCODEGEN_TRACE("GapFill: registered sub_{:08X} (0x{:08X}-0x{:08X}, {} bytes)", start,
+                       start, segment.end, segmentSize);
       segmentsCreated++;
     }
 
@@ -170,6 +217,7 @@ void gapFillCodeRegions(CodegenContext& ctx) {
   } else {
     REXCODEGEN_TRACE("Analyze: no uncovered regions found");
   }
+  return segmentsCreated;
 }
 
 //=============================================================================
@@ -218,14 +266,23 @@ namespace phases {
 
 VoidResult GapFill(CodegenContext& ctx, ProgressReporter* reporter) {
   (void)reporter;
-  gapFillCodeRegions(ctx);
+  // One pass registers at most the first unowned address of each segment; discovering it can
+  // leave more unowned code behind it (e.g. a run of C++ dynamic-initializer stubs that each end
+  // in a tail call to a routine not yet known as a function). Repeat until nothing new appears.
+  constexpr int kMaxPasses = 64;
+  for (int pass = 0; pass < kMaxPasses; ++pass) {
+    size_t created = gapFillCodeRegions(ctx);
+    if (created == 0)
+      break;
 
-  // Discover blocks for gap-filled functions
-  auto known = buildKnownFunctions(ctx.graph, /*excludeGapFill=*/true);
-  size_t discovered = discoverPendingFunctions(ctx, known);
-  REXCODEGEN_TRACE("Analyze: discovered blocks for {} gap-filled functions", discovered);
+    // Discover blocks for gap-filled functions
+    auto known = buildKnownFunctions(ctx.graph, /*excludeGapFill=*/true);
+    size_t discovered = discoverPendingFunctions(ctx, known);
+    REXCODEGEN_TRACE("Analyze: gap-fill pass {}: discovered blocks for {} gap-filled functions",
+                     pass, discovered);
 
-  cleanupAbsorbedGapFills(ctx);
+    cleanupAbsorbedGapFills(ctx);
+  }
 
   return Ok();
 }
