@@ -297,6 +297,10 @@ Presenter::~Presenter() {
     dxgi_ui_tick_control_condition_.notify_all();
     dxgi_ui_tick_thread_.join();
   }
+  if (ui_paint_floor_timer_) {
+    CloseHandle(ui_paint_floor_timer_);
+    ui_paint_floor_timer_ = nullptr;
+  }
 #endif  // XE_PLATFORM
 
   if (window_) {
@@ -1476,6 +1480,7 @@ void Presenter::UpdateSurfaceMonitorFromUIThread(bool old_monitor_potentially_di
       std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
       bool dxgi_output_was_null = (dxgi_ui_tick_output_ == nullptr);
       dxgi_ui_tick_output_ = new_dxgi_output;
+      dxgi_ui_tick_wait_failure_ = S_OK;
       signal_dxgi_ui_tick_control =
           dxgi_output_was_null && AreDXGIUITicksWaitable(dxgi_ui_tick_lock);
     }
@@ -1600,32 +1605,104 @@ void Presenter::UpdateUITicksNeededFromUIThread() {
 
 void Presenter::WaitForUITickFromUIThread() {
 #if REX_PLATFORM_WIN32
+  // A guest output paint is never held back, neither by the tick nor by the floor.
+  bool forced = false;
   if (!AreUITicksNeededFromUIThread()) {
-    return;
+    // No tick to wait for (vertical sync in the presentation, or no UI to draw). A pending guest
+    // output request is taken here as well, so it marks this paint as forced and not a later one.
+    std::scoped_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
+    forced = std::exchange(dxgi_ui_tick_force_requested_, false);
+  } else {
+    std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
+    uint64_t last_vblank_before_wait = dxgi_ui_tick_last_vblank_;
+    while (true) {
+      // Guest output present requests should interrupt the wait as quickly as
+      // possible as they should be fulfilled as early as possible.
+      if (dxgi_ui_tick_force_requested_) {
+        dxgi_ui_tick_force_requested_ = false;
+        forced = true;
+        break;
+      }
+      if (!AreDXGIUITicksWaitable(dxgi_ui_tick_lock)) {
+        // Ticks wanted and the thread running, but no output to wait on: the wait is skipped.
+        if (dxgi_ui_ticks_needed_ && !dxgi_ui_tick_thread_shutdown_) {
+          static std::atomic<bool> skip_logged{false};
+          if (!skip_logged.exchange(true, std::memory_order_relaxed)) {
+            if (FAILED(dxgi_ui_tick_wait_failure_)) {
+              REXLOG_WARN(
+                  "Presenter: the UI paint vblank wait is skipped: IDXGIOutput::WaitForVBlank "
+                  "failed ({:08X}); UI paints are held to at most 400 a second instead",
+                  uint32_t(dxgi_ui_tick_wait_failure_));
+            } else {
+              REXLOG_WARN(
+                  "Presenter: the UI paint vblank wait is skipped: no DXGI output for the "
+                  "window's monitor; UI paints are held to at most 400 a second instead");
+            }
+          }
+        }
+        break;
+      }
+      if (dxgi_ui_tick_last_vblank_ > dxgi_ui_tick_last_draw_) {
+        // If there have been multiple vblanks during the wait for some reason,
+        // next time draw the UI immediately.
+        dxgi_ui_tick_last_draw_ =
+            std::min(last_vblank_before_wait + uint64_t(1), dxgi_ui_tick_last_vblank_);
+        break;
+      }
+      dxgi_ui_tick_signal_condition_.wait(dxgi_ui_tick_lock);
+    }
   }
-  std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
-  uint64_t last_vblank_before_wait = dxgi_ui_tick_last_vblank_;
-  while (true) {
-    // Guest output present requests should interrupt the wait as quickly as
-    // possible as they should be fulfilled as early as possible.
-    if (dxgi_ui_tick_force_requested_) {
-      dxgi_ui_tick_force_requested_ = false;
-      return;
-    }
-    if (!AreDXGIUITicksWaitable(dxgi_ui_tick_lock)) {
-      return;
-    }
-    if (dxgi_ui_tick_last_vblank_ > dxgi_ui_tick_last_draw_) {
-      // If there have been multiple vblanks during the wait for some reason,
-      // next time draw the UI immediately.
-      dxgi_ui_tick_last_draw_ =
-          std::min(last_vblank_before_wait + uint64_t(1), dxgi_ui_tick_last_vblank_);
-      return;
-    }
-    dxgi_ui_tick_signal_condition_.wait(dxgi_ui_tick_lock);
+  if (!forced) {
+    HoldUIPaintFloorFromUIThread();
   }
 #endif  // XE_PLATFORM
 }
+
+#if REX_PLATFORM_WIN32
+void Presenter::HoldUIPaintFloorFromUIThread() {
+  using Clock = std::chrono::steady_clock;
+  const Clock::time_point due = ui_paint_last_unforced_ + kUIPaintFloor;
+  const Clock::time_point now = Clock::now();
+  if (ui_paint_last_unforced_ == Clock::time_point{} || now >= due) {
+    ui_paint_floor_holds_in_row_ = 0;
+  } else {
+    // A few in a row are the tick catching up; a sustained run means the tick is not waiting.
+    if (++ui_paint_floor_holds_in_row_ == kUIPaintFloorHoldsToReport) {
+      static std::atomic<bool> floor_logged{false};
+      if (!floor_logged.exchange(true, std::memory_order_relaxed)) {
+        REXLOG_WARN(
+            "Presenter: UI paints keep coming faster than the display tick should allow ({} in a "
+            "row, the last {:.2f} ms apart); they are held to {:.1f} ms apart (400 a second)",
+            kUIPaintFloorHoldsToReport,
+            std::chrono::duration<double, std::milli>(now - ui_paint_last_unforced_).count(),
+            std::chrono::duration<double, std::milli>(kUIPaintFloor).count());
+      }
+    }
+    // A high-resolution timer for most of the rest, the last fraction of a millisecond spun, so
+    // the hold does not overshoot by a coarse scheduler quantum.
+    constexpr auto kSpin = std::chrono::microseconds(500);
+    const auto remaining = due - now;
+    if (remaining > kSpin) {
+      if (!ui_paint_floor_timer_) {
+        ui_paint_floor_timer_ = CreateWaitableTimerExW(
+            nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+      }
+      LARGE_INTEGER relative;  // 100 ns units, negative for relative
+      relative.QuadPart =
+          -int64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(remaining - kSpin).count() /
+                   100);
+      if (ui_paint_floor_timer_ &&
+          SetWaitableTimerEx(ui_paint_floor_timer_, &relative, 0, nullptr, nullptr, nullptr, 0)) {
+        WaitForSingleObject(ui_paint_floor_timer_, 100);
+      }
+    }
+    while (Clock::now() < due) {
+      YieldProcessor();
+    }
+  }
+  ui_paint_last_unforced_ = Clock::now();
+}
+#endif  // XE_PLATFORM
 
 void Presenter::ForceUIThreadPaintTick() {
 #if REX_PLATFORM_WIN32
@@ -1654,23 +1731,48 @@ Microsoft::WRL::ComPtr<IDXGIOutput> Presenter::GetDXGIOutputForMonitor(IDXGIFact
 }
 
 void Presenter::DXGIUITickThread() {
+  // Back-to-back waits that return almost at once: WaitForVBlank is not waiting (a real display
+  // refreshes far slower than once per kInstantWait).
+  constexpr auto kInstantWait = std::chrono::microseconds(500);
+  constexpr uint32_t kInstantWaitsToReport = 32;
+  uint32_t instant_waits = 0;
   std::unique_lock<std::mutex> dxgi_ui_tick_lock(dxgi_ui_tick_mutex_);
   while (true) {
     if (dxgi_ui_tick_thread_shutdown_) {
       return;
     }
     if (!AreDXGIUITicksWaitable(dxgi_ui_tick_lock)) {
+      instant_waits = 0;
       dxgi_ui_tick_control_condition_.wait(dxgi_ui_tick_lock);
       continue;
     }
     // Wait for vertical blank, with the mutex unlocked (holding a new reference
     // to the current output while it's happening) so subscribers can still do
-    // early-out checks.
-    bool wait_succeeded;
+    // early-out checks. The local reference is the one waited on: the member
+    // may be replaced or reset by the UI thread while the mutex is unlocked.
+    HRESULT wait_result;
+    std::chrono::steady_clock::duration wait_time;
     {
       Microsoft::WRL::ComPtr<IDXGIOutput> dxgi_output = dxgi_ui_tick_output_;
       dxgi_ui_tick_lock.unlock();
-      wait_succeeded = SUCCEEDED(dxgi_ui_tick_output_->WaitForVBlank());
+      const auto wait_start = std::chrono::steady_clock::now();
+      wait_result = dxgi_output->WaitForVBlank();
+      wait_time = std::chrono::steady_clock::now() - wait_start;
+    }
+    const bool wait_succeeded = SUCCEEDED(wait_result);
+    if (wait_succeeded && wait_time < kInstantWait) {
+      if (++instant_waits == kInstantWaitsToReport) {
+        static std::atomic<bool> instant_logged{false};
+        if (!instant_logged.exchange(true, std::memory_order_relaxed)) {
+          REXLOG_WARN(
+              "Presenter: IDXGIOutput::WaitForVBlank returns without waiting ({} times in a row; "
+              "the display may be off or asleep, or the session locked); UI paints are held to at "
+              "most 400 a second instead",
+              kInstantWaitsToReport);
+        }
+      }
+    } else {
+      instant_waits = 0;
     }
     dxgi_ui_tick_lock.lock();
     if (wait_succeeded) {
@@ -1678,6 +1780,7 @@ void Presenter::DXGIUITickThread() {
     } else {
       // Lost the ability to wait for a vertical blank on this output, notify
       // the waiting threads, and wait for a new one.
+      dxgi_ui_tick_wait_failure_ = wait_result;
       dxgi_ui_tick_output_.Reset();
     }
     dxgi_ui_tick_signal_condition_.notify_all();

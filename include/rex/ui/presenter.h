@@ -1096,6 +1096,28 @@ class Presenter {
   std::condition_variable dxgi_ui_tick_signal_condition_;
 
   std::thread dxgi_ui_tick_thread_;
+
+  // The last IDXGIOutput::WaitForVBlank failure (protected by the tick mutex), S_OK if none, to
+  // name the reason when the tick wait is skipped for want of an output.
+  HRESULT dxgi_ui_tick_wait_failure_ = S_OK;
+
+  // A floor on the spacing of the UI thread's unforced paints. While a UI drawer is attached, the
+  // UI thread paints in a self-feeding loop (each drawer pass requests the next paint) whose only
+  // pace is the vblank tick above. When the tick does not wait - no DXGI output for the window's
+  // monitor, or WaitForVBlank returning at once (a display that is off, for instance) - and the
+  // presentation has no vertical sync, the loop presents as fast as a paint takes, thousands of
+  // times a second. 2.5 ms (400 paints a second) is shorter than a 360 Hz refresh (2.78 ms), so
+  // paints on steady ticks are never held; on a working tick the floor holds only the short
+  // catch-up runs the tick itself makes (after a stall of the UI thread, or when a drawer is
+  // attached and the tick restarts), and only a sustained run is logged. Guest output paints (forced ticks) are exempt and do not count. UI
+  // thread only.
+  static constexpr std::chrono::microseconds kUIPaintFloor{2500};
+  static constexpr uint32_t kUIPaintFloorHoldsToReport = 32;
+  void HoldUIPaintFloorFromUIThread();
+  std::chrono::steady_clock::time_point ui_paint_last_unforced_{};
+  uint32_t ui_paint_floor_holds_in_row_ = 0;
+  // A high-resolution waitable timer for the floor, created on first use.
+  HANDLE ui_paint_floor_timer_ = nullptr;
 #endif  // XE_PLATFORM
 };
 
