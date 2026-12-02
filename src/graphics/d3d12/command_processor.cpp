@@ -2032,9 +2032,15 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
                      display_height,     false,                 {},
                      from_observer && observer_source.hdr10};
   std::chrono::steady_clock::time_point next_present{};
-  for (ID3D12Resource* source : sources) {
+  if (queue) {
+    image.wait_submitted = observer_source.wait_submitted;
+    image.wait_context = observer_source.wait_context;
+  }
+  for (uint32_t index = 0; index < uint32_t(std::size(sources)); ++index) {
+    ID3D12Resource* const source = sources[index];
     if (!source) continue;
     image.source = source;
+    image.index = index;
     image.frame_end = source == swap_texture_resource && !queue;
     if (queue && next_present != std::chrono::steady_clock::time_point{}) {
       image.at = next_present;
@@ -2378,6 +2384,8 @@ void D3D12CommandProcessor::PresentQueuedSwapImages(bool all) {
   while (!queued_swap_images_.empty() && (all || queued_swap_images_.front().at <= now)) {
     const SwapImage image = queued_swap_images_.front();
     queued_swap_images_.pop_front();
+    // The observer's work producing it on the queue first (it may submit it from its own thread).
+    if (image.wait_submitted) image.wait_submitted(image.wait_context, image.index);
     if (!BeginSubmission(true)) {
       queued_swap_images_.clear();
       break;

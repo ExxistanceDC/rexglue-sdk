@@ -132,6 +132,14 @@ struct GpuSwapSource {
   // observer's own waits (IGraphicsSystem::PresentDueSwapImages). For presents the display does
   // not space (vsync off); 0: at once (several in-between images need it).
   uint64_t interpolated_frame_delay_ns = 0;
+  // With images presented later (interpolated_frame_delay_ns): the observer may still be
+  // submitting the work of those after GetSwapSource returns (from a thread of its own), as long
+  // as this returns only once the work producing image `index` is on the queue - called on the
+  // command processor thread just before that image is presented (index 1 and 2:
+  // interpolated_more[0] and [1], 3: `resource`); `wait_context` is passed through. Null: all of
+  // the frame's work was submitted before GetSwapSource returned.
+  void (*wait_submitted)(void* wait_context, uint32_t index) = nullptr;
+  void* wait_context = nullptr;
   // HDR10 output: the images (`resource` and the in-between ones) hold the final signal for an
   // HDR10 display - BT.2020 primaries, SMPTE ST 2084 (PQ) encoded, red in the lowest bits of
   // DXGI_FORMAT_R10G10B10A2_UNORM (srv_mapping is not applied) - in the state

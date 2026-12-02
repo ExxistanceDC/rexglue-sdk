@@ -234,6 +234,11 @@ class D3D12CommandProcessor : public CommandProcessor {
     std::chrono::steady_clock::time_point at;
     // An observer's HDR10 image (GpuSwapSource::hdr10): copied as it is, no gamma ramp or FXAA.
     bool hdr10 = false;
+    // A queued image: called before it is presented (GpuSwapSource::wait_submitted), with its
+    // index among the frame's images.
+    void (*wait_submitted)(void* wait_context, uint32_t index) = nullptr;
+    void* wait_context = nullptr;
+    uint32_t index = 0;
   };
   // Refreshes the presenter's guest output from `image` (gamma, FXAA) and presents it.
   bool RefreshSwapImage(const SwapImage& image);
