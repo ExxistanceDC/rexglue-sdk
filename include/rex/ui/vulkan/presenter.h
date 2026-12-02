@@ -372,6 +372,10 @@ class VulkanPresenter final : public Presenter {
         VkFormat& image_format_out, VkExtent2D& image_extent_out, bool& is_fifo_out,
         bool& ui_surface_unusable_out, bool vsync, bool hdr10, bool& hdr10_out,
         bool& surface_offers_hdr10_out);
+    // The surface's HDR10 format (a 10-bit format in VK_COLOR_SPACE_HDR10_ST2084_EXT, the guest
+    // output's A2B10G10R10 first) among its formats, or nullptr where it offers none.
+    static const VkSurfaceFormatKHR* FindHdr10SurfaceFormat(
+        const std::vector<VkSurfaceFormatKHR>& surface_formats);
 
     // Destroys the swapchain and its derivatives, nulls `swapchain` and returns
     // the original swapchain object, if it existed, for use as oldSwapchain if
@@ -516,6 +520,9 @@ class VulkanPresenter final : public Presenter {
   }
   // The HDR10 swapchain's metadata (VK_EXT_hdr_metadata) from SetHdr10ContentNits, when it changed.
   void UpdateSwapchainHdrMetadata();
+  // RequestSurfaceHdr10Recheck, at a paint: the surface's formats asked for again, and
+  // surface_hdr10 updated where the answer changed.
+  void RecheckSurfaceHdr10();
 
   // UI submission tracker with the submission index that can be given to UI
   // drawers (accessible from the UI thread only, at any time).

@@ -129,6 +129,24 @@ void SDLWindowedAppContext::ProcessEvent(SDL_Event& event) {
     }
     return;
   }
+  if (event.type == SDL_EVENT_DISPLAY_ADDED || event.type == SDL_EVENT_DISPLAY_REMOVED ||
+      event.type == SDL_EVENT_DISPLAY_MOVED || event.type == SDL_EVENT_DISPLAY_DESKTOP_MODE_CHANGED ||
+      event.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED) {
+    // A display was added, removed, moved or changed its mode (Windows: WM_DISPLAYCHANGE): every
+    // window's presenter checks its surface again (HDR10).
+    std::vector<SDL_WindowID> window_ids;
+    window_ids.reserve(windows_.size());
+    for (const auto& [id, window] : windows_) {
+      (void)window;
+      window_ids.push_back(id);
+    }
+    for (SDL_WindowID id : window_ids) {
+      if (WindowSDL* window = GetWindow(id)) {
+        window->HandleDisplayChange();
+      }
+    }
+    return;
+  }
   switch (event.type) {
     case SDL_EVENT_QUIT:
       if (synchronously_handled_quit_events_ != 0) {

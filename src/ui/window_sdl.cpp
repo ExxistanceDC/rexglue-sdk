@@ -718,6 +718,13 @@ void WindowSDL::HandlePaintEvent() {
   OnPaint();
 }
 
+void WindowSDL::HandleDisplayChange() {
+  // The same monitor as far as the window knows (a new one comes with
+  // SDL_EVENT_WINDOW_DISPLAY_CHANGED); the presenter finds what its surface offers again.
+  MonitorUpdateEvent e(this, false);
+  OnMonitorUpdate(e);
+}
+
 void WindowSDL::HandleWindowEvent(SDL_Event& event) {
   WindowDestructionReceiver destruction_receiver(this);
   switch (event.type) {
@@ -746,6 +753,10 @@ void WindowSDL::HandleWindowEvent(SDL_Event& event) {
       FollowDisplayInFullscreen(destruction_receiver);
       break;
     }
+    case SDL_EVENT_WINDOW_HDR_STATE_CHANGED:
+      // The window's display turned HDR on or off (Windows: Use HDR, seen at WM_DISPLAYCHANGE).
+      HandleDisplayChange();
+      break;
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
       OnFocusUpdate(true, destruction_receiver);
       break;

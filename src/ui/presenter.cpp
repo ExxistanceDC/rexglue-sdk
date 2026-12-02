@@ -390,6 +390,8 @@ void Presenter::OnSurfaceMonitorUpdateFromUIThread(bool old_monitor_potentially_
   }
 
   UpdateSurfaceMonitorFromUIThread(old_monitor_potentially_disconnected);
+  // Another display, or the display changed: what the surface offers may differ (HDR10).
+  RequestSurfaceHdr10Recheck();
 }
 
 void Presenter::OnSurfaceResizeFromUIThread() {

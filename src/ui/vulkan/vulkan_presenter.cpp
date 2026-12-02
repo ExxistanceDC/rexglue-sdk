@@ -770,6 +770,8 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_su
   const bool hdr10_wanted = hdr10_wanted_.load(std::memory_order_relaxed) && !Hdr10RecentlyFailed();
   bool new_swapchain_hdr10 = false;
   bool surface_offers_hdr10 = false;
+  // The surface's formats are read below: a pending display-change recheck is answered by that.
+  surface_hdr10_recheck_.store(false, std::memory_order_relaxed);
 
   // ConnectOrReconnectToSurfaceFromUIThread may be called only for the
   // ui::Surface of the current swapchain or when the old swapchain and
@@ -1389,23 +1391,10 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
   // on, gamescope with its HDR output on). The guest output's own A2B10G10R10 first.
   const VkSurfaceFormatKHR sdr_image_format = image_format;
   if (vulkan_device->vulkan_instance()->extensions().ext_EXT_swapchain_colorspace) {
-    auto hdr10_format_it = surface_formats.cend();
-    for (auto it = surface_formats.cbegin(); it != surface_formats.cend(); ++it) {
-      if (it->colorSpace != VK_COLOR_SPACE_HDR10_ST2084_EXT) {
-        continue;
-      }
-      if (it->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32) {
-        hdr10_format_it = it;
-        break;
-      }
-      if (it->format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 &&
-          hdr10_format_it == surface_formats.cend()) {
-        hdr10_format_it = it;
-      }
-    }
-    surface_offers_hdr10_out = hdr10_format_it != surface_formats.cend();
+    const VkSurfaceFormatKHR* hdr10_format = FindHdr10SurfaceFormat(surface_formats);
+    surface_offers_hdr10_out = hdr10_format != nullptr;
     if (hdr10 && surface_offers_hdr10_out) {
-      image_format = *hdr10_format_it;
+      image_format = *hdr10_format;
       hdr10_out = true;
     }
   }
@@ -1670,18 +1659,83 @@ bool VulkanPresenter::GuestOutputImage::Initialize() {
   return true;
 }
 
+const VkSurfaceFormatKHR* VulkanPresenter::PaintContext::FindHdr10SurfaceFormat(
+    const std::vector<VkSurfaceFormatKHR>& surface_formats) {
+  const VkSurfaceFormatKHR* hdr10_format = nullptr;
+  for (const VkSurfaceFormatKHR& surface_format : surface_formats) {
+    if (surface_format.colorSpace != VK_COLOR_SPACE_HDR10_ST2084_EXT) {
+      continue;
+    }
+    if (surface_format.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32) {
+      return &surface_format;
+    }
+    if (surface_format.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 && !hdr10_format) {
+      hdr10_format = &surface_format;
+    }
+  }
+  return hdr10_format;
+}
+
+void VulkanPresenter::RecheckSurfaceHdr10() {
+  if (paint_context_.vulkan_surface == VK_NULL_HANDLE ||
+      !vulkan_device_->vulkan_instance()->extensions().ext_EXT_swapchain_colorspace) {
+    return;
+  }
+  const VulkanInstance::Functions& ifn = vulkan_device_->vulkan_instance()->functions();
+  const VkPhysicalDevice physical_device = vulkan_device_->physical_device();
+  std::vector<VkSurfaceFormatKHR> surface_formats;
+  uint32_t surface_format_count = 0;
+  VkResult result = ifn.vkGetPhysicalDeviceSurfaceFormatsKHR(
+      physical_device, paint_context_.vulkan_surface, &surface_format_count, nullptr);
+  if (result == VK_SUCCESS && surface_format_count) {
+    surface_formats.resize(surface_format_count);
+    result = ifn.vkGetPhysicalDeviceSurfaceFormatsKHR(
+        physical_device, paint_context_.vulkan_surface, &surface_format_count,
+        surface_formats.data());
+    surface_formats.resize(surface_format_count);
+  }
+  if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+    // The surface may be on its way out (a reconnection follows); its answer stays as it was.
+    REXLOG_WARN("VulkanPresenter: display change: the surface's formats could not be read "
+                "(VkResult {})",
+                int(result));
+    return;
+  }
+  const bool offers_hdr10 = PaintContext::FindHdr10SurfaceFormat(surface_formats) != nullptr;
+  const bool changed = offers_hdr10 != paint_context_.surface_offers_hdr10;
+  REXLOG_INFO("VulkanPresenter: display change: the surface {} an HDR10 swapchain (BT.2020 PQ){}",
+              offers_hdr10 ? "offers" : "does not offer", changed ? ", changed" : ", as before");
+  if (!changed) {
+    return;
+  }
+  // The host follows (surface_hdr10); its HDR10 or SDR frames then take the swapchain to their
+  // mode below (one frame not shown). An HDR10 swapchain is kept until the frames turn SDR.
+  paint_context_.surface_offers_hdr10 = offers_hdr10;
+  surface_hdr10_.store(offers_hdr10 ? SurfaceHdr10::kYes : SurfaceHdr10::kNo,
+                       std::memory_order_relaxed);
+}
+
 Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_drawers) {
   // The present vsync setting changed (PC DISPLAY > VSYNC): the swapchain is made again with the
   // other present mode (a reconnection, as after a resize).
   if (PresentVsync() != paint_context_.swapchain_vsync) {
     return PaintResult::kNotPresentedConnectionOutdated;
   }
+  // The window moved to another display, or the displays changed (RequestSurfaceHdr10Recheck): the
+  // surface's HDR10 answer is found again - only then, not at every paint.
+  if (surface_hdr10_recheck_.load(std::memory_order_relaxed) &&
+      surface_hdr10_recheck_.exchange(false, std::memory_order_relaxed)) {
+    RecheckSurfaceHdr10();
+  }
   // HDR10 (SetGuestOutputHdr10FromRefresher): an image in the other mode than the swapchain's is
   // painted after the UI thread has made the swapchain again in its mode (one frame is not shown) -
-  // where the surface offers HDR10, and not for a while after an HDR10 swapchain was refused.
+  // where the surface offers HDR10 (or the swapchain is HDR10 already: the surface stopped
+  // offering it after a display change, and the host's frames turn SDR next), and not for a while
+  // after an HDR10 swapchain was refused.
   {
     const bool hdr10 = guest_output_hdr10_refreshed_.load(std::memory_order_relaxed) &&
-                       paint_context_.surface_offers_hdr10 && !Hdr10RecentlyFailed();
+                       (paint_context_.surface_offers_hdr10 || paint_context_.swapchain_hdr10) &&
+                       !Hdr10RecentlyFailed();
     if (hdr10 != paint_context_.swapchain_hdr10) {
       hdr10_wanted_.store(hdr10, std::memory_order_relaxed);
       return PaintResult::kNotPresentedConnectionOutdated;

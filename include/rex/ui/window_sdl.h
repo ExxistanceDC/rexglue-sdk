@@ -43,6 +43,9 @@ class WindowSDL final : public Window {
   void HandleMouseEvent(SDL_Event& event);
   void HandleDropEvent(SDL_Event& event);
   void HandlePaintEvent();
+  // A display changed (added, removed, moved, a mode change; or this window's display's HDR
+  // state).
+  void HandleDisplayChange();
 
  protected:
   uint32_t GetLatestDpiImpl() const override;

@@ -420,6 +420,14 @@ class Presenter {
   // (Direct3D 12). Any thread.
   enum class SurfaceHdr10 { kUnknown, kNo, kYes };
   SurfaceHdr10 surface_hdr10() const { return surface_hdr10_.load(std::memory_order_relaxed); }
+  // Find surface_hdr10 again: the window moved to another display, or the displays changed (an
+  // OS display change, the display's HDR turned on or off). The Vulkan presenter asks the surface
+  // for its formats at its next paint (only then, not every frame) and passes a changed answer on;
+  // its swap chain then follows the guest output's mode as usual. Direct3D 12: nothing to do. Any
+  // thread; OnSurfaceMonitorUpdateFromUIThread asks for it too.
+  void RequestSurfaceHdr10Recheck() {
+    surface_hdr10_recheck_.store(true, std::memory_order_relaxed);
+  }
 
  protected:
   enum class PaintResult {
@@ -1003,6 +1011,8 @@ class Presenter {
   std::atomic<float> hdr10_content_max_nits_{0.0f};
   std::atomic<float> hdr10_content_average_nits_{0.0f};
   std::atomic<SurfaceHdr10> surface_hdr10_{SurfaceHdr10::kUnknown};
+  // RequestSurfaceHdr10Recheck (taken by the implementation).
+  std::atomic<bool> surface_hdr10_recheck_{false};
   // Whether a mailbox's image, as its refresher left it, is an HDR10 signal
   // (SetGuestOutputHdr10FromRefresher).
   bool GuestOutputIsHdr10(uint32_t mailbox_index) const {
