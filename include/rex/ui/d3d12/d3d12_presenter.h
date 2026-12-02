@@ -54,6 +54,69 @@ class D3D12UIDrawContext final : public UIDrawContext {
   float hdr10_white_nits_;
 };
 
+// An app's layer over the presenter's swap chain - frame generation and latency markers (NVIDIA
+// Streamline in FM4ever). Set before the presenter connects to a surface (SetD3D12PresentHook): it
+// may create the swap chain itself (a proxy the presenter then uses as the swap chain), is told
+// around the swap chain's changes, and sees every present with what was painted for it. Calls come
+// from the thread that reconnects or paints at the time (the UI thread or the guest output thread,
+// never two at once).
+class D3D12PresentHook {
+ public:
+  virtual ~D3D12PresentHook() = default;
+  // The swap chain for `hwnd` on `queue`: S_OK with *out set, an error, or S_FALSE - the presenter
+  // creates a plain one.
+  virtual HRESULT CreateSwapChainForHwnd(IDXGIFactory2* factory, ID3D12CommandQueue* queue,
+                                         HWND hwnd, const DXGI_SWAP_CHAIN_DESC1& desc,
+                                         IDXGISwapChain1** out) {
+    (void)factory, (void)queue, (void)hwnd, (void)desc, (void)out;
+    return S_FALSE;
+  }
+  // Before the swap chain's buffers are resized (or change format), or the swap chain is released.
+  virtual void BeforeSwapChainChange(bool released) { (void)released; }
+  // After the swap chain was created or resized (its buffers and colour space set).
+  virtual void AfterSwapChainChange(IDXGISwapChain3* swap_chain, uint32_t width, uint32_t height,
+                                    DXGI_FORMAT format, bool hdr10) {
+    (void)swap_chain, (void)width, (void)height, (void)format, (void)hdr10;
+  }
+  // Whether this paint should also paint the frame's HUD-less copy (when its refresher wrote one,
+  // GpuSwapSource::hudless_resource) with the same effects into a texture of the back buffer's size
+  // and format (Present::hudless). Asked by the refresher too (whether to keep the copy).
+  virtual bool WantsHudless() { return false; }
+  // The HUD-less copy's state from Present::hudless on.
+  static constexpr D3D12_RESOURCE_STATES kHudlessState =
+      D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+  struct Present {
+    IDXGISwapChain3* swap_chain = nullptr;
+    ID3D12CommandQueue* queue = nullptr;
+    ID3D12Resource* back_buffer = nullptr;  // in D3D12_RESOURCE_STATE_PRESENT
+    ID3D12Resource* hudless = nullptr;      // painted this paint (kHudlessState), else null
+    uint32_t width = 0, height = 0;         // the swap chain's
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    bool hdr10 = false;
+    // Where the guest output was painted in the back buffer: x, y, width, height (letterbox bars
+    // outside it; all 0 without guest output).
+    int32_t output_rect[4] = {};
+    // The guest output painted: its identity (GpuSwapSource::frame_id; 0 none), and whether this is
+    // its first present.
+    uint64_t frame_id = 0;
+    bool new_frame = false;
+    bool ui_drawers = false;  // the UI drawers were drawn over it (a UI thread paint)
+    // What Present is called with; the hook may change them.
+    UINT sync_interval = 0;
+    UINT flags = 0;
+  };
+  virtual void BeforePresent(Present& present) { (void)present; }
+  virtual void AfterPresent(const Present& present, HRESULT result) { (void)present, (void)result; }
+  // The presenter is gone (its swap chain released).
+  virtual void PresenterDestroyed() {}
+};
+// The hook (null: none). Any thread; takes effect at the next swap chain creation and paint.
+void SetD3D12PresentHook(D3D12PresentHook* hook);
+D3D12PresentHook* GetD3D12PresentHook();
+// The swap chain is created anew at the next paint (the hook's frame generation was turned on or
+// off: NVIDIA's guide asks for a new swap chain). Any thread.
+void RequestD3D12SwapChainRecreation();
+
 class D3D12Presenter final : public Presenter {
  public:
   static constexpr DXGI_FORMAT kGuestOutputFormat = DXGI_FORMAT_R10G10B10A2_UNORM;
@@ -73,16 +136,24 @@ class D3D12Presenter final : public Presenter {
   // The callback must use the main direct queue of the provider.
   class D3D12GuestOutputRefreshContext final : public GuestOutputRefreshContext {
    public:
-    D3D12GuestOutputRefreshContext(bool& is_8bpc_out_ref, ID3D12Resource* resource)
-        : GuestOutputRefreshContext(is_8bpc_out_ref), resource_(resource) {}
+    D3D12GuestOutputRefreshContext(bool& is_8bpc_out_ref, ID3D12Resource* resource,
+                                   ID3D12Resource* hudless_resource = nullptr)
+        : GuestOutputRefreshContext(is_8bpc_out_ref),
+          resource_(resource),
+          hudless_resource_(hudless_resource) {}
 
     // kGuestOutputFormat, supports UAV. The initial state in the callback is
     // kGuestOutputInternalState, and the callback must also transition it back
     // to kGuestOutputInternalState before finishing.
     ID3D12Resource* resource_uav_capable() const { return resource_.Get(); }
+    // While the present hook wants HUD-less copies (D3D12PresentHook::WantsHudless): where the
+    // refresher writes the frame's, as resource_uav_capable (then
+    // SetGuestOutputFrameFromRefresher); else null.
+    ID3D12Resource* hudless_resource_uav_capable() const { return hudless_resource_.Get(); }
 
    private:
     Microsoft::WRL::ComPtr<ID3D12Resource> resource_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> hudless_resource_;
   };
 
   static std::unique_ptr<D3D12Presenter> Create(HostGpuLossCallback host_gpu_loss_callback,
@@ -195,9 +266,12 @@ class D3D12Presenter final : public Presenter {
       // (connection-specific).
       kRTVIndexSwapChainBuffer0,
 
+      // The present hook's HUD-less copy (hudless_texture; made with it).
+      kRTVIndexHudless = kRTVIndexSwapChainBuffer0 + kSwapChainBufferCount,
+
       // Intermediate textures - the last usage is
       // guest_output_intermediate_texture_paint_last_usage_.
-      kRTVIndexGuestOutputIntermediate0 = kRTVIndexSwapChainBuffer0 + kSwapChainBufferCount,
+      kRTVIndexGuestOutputIntermediate0,
 
       kRTVCount = kRTVIndexGuestOutputIntermediate0 + kGuestOutputMailboxSize - 1,
     };
@@ -211,7 +285,12 @@ class D3D12Presenter final : public Presenter {
       // guest_output_intermediate_texture_paint_last_usage_.
       kViewIndexGuestOutputIntermediate0Srv = kViewIndexGuestOutput0Srv + kGuestOutputMailboxSize,
 
-      kViewCount = kViewIndexGuestOutputIntermediate0Srv + kMaxGuestOutputPaintEffects - 1,
+      // The HUD-less guest output (the present hook's), one per command allocator: the paint
+      // that last used one has completed when its allocator is reused.
+      kViewIndexHudless0Srv =
+          kViewIndexGuestOutputIntermediate0Srv + kMaxGuestOutputPaintEffects - 1,
+
+      kViewCount = kViewIndexHudless0Srv + kSwapChainBufferCount,
     };
 
     void AwaitSwapChainUsageCompletion() {
@@ -261,6 +340,16 @@ class D3D12Presenter final : public Presenter {
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, kMaxGuestOutputPaintEffects - 1>
         guest_output_intermediate_textures;
     UINT64 guest_output_intermediate_texture_last_usage = 0;
+
+    // The present hook's HUD-less copy: the guest outputs it is painted from, by mailbox index (and
+    // the paint submission that last read each), and the texture painted (the swap chain's size and
+    // format; in D3D12PresentHook::kHudlessState while not painted).
+    std::array<std::pair<UINT64, Microsoft::WRL::ComPtr<ID3D12Resource>>, kGuestOutputMailboxSize>
+        hudless_source_refs;
+    Microsoft::WRL::ComPtr<ID3D12Resource> hudless_texture;
+    // The guest output image last presented (D3D12PresentHook::Present::new_frame).
+    uint64_t last_presented_frame_id = 0;
+    uint32_t last_presented_mailbox = UINT32_MAX;
 
     // Connection-specific.
 
@@ -332,6 +421,23 @@ class D3D12Presenter final : public Presenter {
   // texture, which may be null. The indices are the mailbox indices.
   std::array<std::pair<UINT64, Microsoft::WRL::ComPtr<ID3D12Resource>>, kGuestOutputMailboxSize>
       guest_output_resources_;
+  // Their HUD-less copies (the present hook's, D3D12PresentHook::WantsHudless), made with them;
+  // refreshed with them, under the same submission tracker.
+  std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, kGuestOutputMailboxSize>
+      guest_output_hudless_resources_;
+
+  // Where a paint's final effect goes (PaintAndPresentImpl): the back buffer, or the present
+  // hook's HUD-less copy - its state between paints, and the paint's progress on it.
+  struct FinalTarget {
+    ID3D12Resource* resource;
+    D3D12_CPU_DESCRIPTOR_HANDLE rtv;
+    D3D12_RESOURCE_STATES idle_state;
+    bool acquired = false;
+    bool bound = false;
+    bool clear_needed = true;
+  };
+  // RequestD3D12SwapChainRecreation seen by a paint: the reconnection makes a new swap chain.
+  bool swap_chain_recreation_pending_ = false;
   // The guest output resources are protected by two submission trackers - the
   // refresher ones (for writing to them via the guest_output_resources_
   // references) and the paint one (for presenting it via the

@@ -231,7 +231,19 @@ class D3D12CommandProcessor : public CommandProcessor {
     uint32_t guest_width, guest_height, display_width, display_height;
     // An observer's HDR10 image (GpuSwapSource::hdr10): copied as it is, no gamma ramp or FXAA.
     bool hdr10 = false;
+    // The observer's frame without its HUD (GpuSwapSource::hudless_resource), refreshed beside the
+    // frame the same way when the presenter keeps one; and the frame's identity.
+    ID3D12Resource* hudless = nullptr;
+    D3D12_SHADER_RESOURCE_VIEW_DESC hudless_srv = {};
+    uint64_t frame_id = 0;
   };
+  // Writes one image into a guest output texture (kGuestOutputInternalState before and after): as it
+  // is (hdr10), else through the gamma ramp (and FXAA, when allowed and on). The refresher's work for
+  // the frame and for its HUD-less copy; `is_8bpc_out` as GuestOutputRefreshContext::SetIs8bpc.
+  bool WriteGuestOutputImage(ID3D12Resource* dest, ID3D12Resource* source,
+                             const D3D12_SHADER_RESOURCE_VIEW_DESC& srv, xenos::TextureFormat format,
+                             uint32_t width, uint32_t height, bool hdr10, bool* is_8bpc_out,
+                             bool allow_fxaa);
   // Refreshes the presenter's guest output from `image` (gamma, FXAA) and presents it; the frame's
   // submission ends with it.
   bool RefreshSwapImage(const SwapImage& image);

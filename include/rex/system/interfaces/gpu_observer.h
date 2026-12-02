@@ -130,6 +130,15 @@ struct GpuSwapSource {
   // onto a swap chain in that format and colour space. false: SDR, the guest's frontbuffer through
   // its gamma ramp.
   bool hdr10 = false;
+  // Frame generation (an app's present hook, rex::ui::d3d12::SetD3D12PresentHook): the same frame
+  // without its HUD and menus - `resource`'s size, state and (hdr10) encoding, with a view format
+  // and mapping of its own - or null. The backend refreshes it beside the frame (the same gamma
+  // ramp), and the presenter paints it with the same effects when the hook asks for it.
+  void* hudless_resource = nullptr;
+  uint32_t hudless_srv_format = 0;
+  uint32_t hudless_srv_mapping = 0;
+  // The app's identity of the frame, which the present hook is given with its presents (0: none).
+  uint64_t frame_id = 0;
 };
 
 // Receives, in command-stream order, what a GPU plugin's command processor executes: for tools and

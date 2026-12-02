@@ -563,6 +563,8 @@ bool Presenter::RefreshGuestOutput(
   writable_properties.display_aspect_ratio_y = display_aspect_ratio_y;
   writable_properties.is_8bpc = false;
   writable_properties.hdr10 = false;  // SetGuestOutputHdr10FromRefresher
+  writable_properties.hudless = false;  // SetGuestOutputFrameFromRefresher
+  writable_properties.frame_id = 0;
   bool is_active = writable_properties.IsActive();
   if (is_active) {
     if (!RefreshGuestOutputImpl(guest_output_mailbox_writable_, frontbuffer_width,

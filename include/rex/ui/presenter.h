@@ -393,6 +393,14 @@ class Presenter {
   void SetGuestOutputHdr10FromRefresher(bool hdr10) {
     guest_output_properties_[guest_output_mailbox_writable_].hdr10 = hdr10;
   }
+  // Frame generation (d3d12::SetD3D12PresentHook). Called by a RefreshGuestOutput refresher: the
+  // image's identity (GpuSwapSource::frame_id), and whether it also wrote the frame's HUD-less copy
+  // (the implementation's own texture for it).
+  void SetGuestOutputFrameFromRefresher(uint64_t frame_id, bool hudless) {
+    GuestOutputProperties& properties = guest_output_properties_[guest_output_mailbox_writable_];
+    properties.frame_id = frame_id;
+    properties.hudless = hudless;
+  }
   // Whether the swap chain is in HDR10 now (any thread; for logs and tests).
   bool IsSwapChainHdr10() const { return swap_chain_hdr10_.load(std::memory_order_relaxed); }
   // On an HDR10 swap chain, the brightness of the UI drawers' white (overlays, notifications), in
@@ -436,6 +444,9 @@ class Presenter {
     // The image is an HDR10 signal (SetGuestOutputHdr10FromRefresher): painted onto an HDR10
     // swap chain.
     bool hdr10;
+    // SetGuestOutputFrameFromRefresher: its HUD-less copy was written too; the frame's identity.
+    bool hudless;
+    uint64_t frame_id;
 
     GuestOutputProperties() { SetToInactive(); }
 
@@ -451,6 +462,8 @@ class Presenter {
       display_aspect_ratio_y = 0;
       is_8bpc = false;
       hdr10 = false;
+      hudless = false;
+      frame_id = 0;
     }
   };
 
