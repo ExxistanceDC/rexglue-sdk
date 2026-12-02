@@ -76,6 +76,9 @@ class WindowSDL final : public Window {
 
   void ApplyFullscreenModeNow();
   void CenterOnConfiguredDisplay();
+  // Windowed: keeps the whole window, frame and title bar, inside the display's usable area
+  // (shrinking a client area too large for it) and centers it there.
+  void FitWindowOnDisplay();
   void ApplyCursorVisibilityNow();
   void ApplyTextInputActiveNow();
   void RearmCursorAutoHideTimer();

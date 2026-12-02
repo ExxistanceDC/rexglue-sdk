@@ -13,6 +13,7 @@
 
 #include <rex/ui/window_sdl.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -130,6 +131,10 @@ bool WindowSDL::OpenImpl() {
   ApplyTextInputActiveNow();
   ApplyCursorVisibilityNow();
   SDL_ShowWindow(sdl_window_);
+  if (!IsFullscreen()) {
+    SDL_SyncWindow(sdl_window_);
+    FitWindowOnDisplay();
+  }
 
   // Actualize state for the common Window code. Listener dispatch is handled
   // by Window::Open after OpenImpl returns; these only record initial state.
@@ -258,10 +263,41 @@ void WindowSDL::ApplyNewFullscreen() {
   SDL_SetWindowFullscreen(sdl_window_, IsFullscreen());
   if (!IsFullscreen()) {
     // A size requested while fullscreen was dropped (ApplyNewDesiredLogicalSize); apply it now
-    // that the window is windowed again.
+    // that the window is windowed again (it also brings the title bar back on screen).
     SDL_SyncWindow(sdl_window_);
     ApplyNewDesiredLogicalSize();
   }
+}
+
+void WindowSDL::FitWindowOnDisplay() {
+  if (!sdl_window_ || (SDL_GetWindowFlags(sdl_window_) &
+                       (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MINIMIZED))) {
+    return;
+  }
+  const SDL_DisplayID display = SDL_GetDisplayForWindow(sdl_window_);
+  SDL_Rect usable = {};
+  if (!display || !SDL_GetDisplayUsableBounds(display, &usable)) {
+    return;
+  }
+  // The frame counts too: a window leaving fullscreen keeps its client area at the screen's
+  // corner, and one as tall as the screen has its title bar above the top edge - either way
+  // there is nothing to grab it by.
+  int top = 0, left = 0, bottom = 0, right = 0;
+  SDL_GetWindowBordersSize(sdl_window_, &top, &left, &bottom, &right);
+  const int max_width = usable.w - left - right;
+  const int max_height = usable.h - top - bottom;
+  if (max_width <= 0 || max_height <= 0) {
+    return;
+  }
+  int width = 0, height = 0;
+  SDL_GetWindowSize(sdl_window_, &width, &height);
+  if (width > max_width || height > max_height) {
+    width = std::min(width, max_width);
+    height = std::min(height, max_height);
+    SDL_SetWindowSize(sdl_window_, width, height);
+  }
+  SDL_SetWindowPosition(sdl_window_, usable.x + left + (max_width - width) / 2,
+                        usable.y + top + (max_height - height) / 2);
 }
 
 void WindowSDL::ApplyNewMonitor() {
@@ -291,6 +327,8 @@ void WindowSDL::ApplyNewDesiredLogicalSize() {
   SDL_SetWindowSize(sdl_window_, int(SizeToPhysical(GetDesiredLogicalWidth())),
                     int(SizeToPhysical(GetDesiredLogicalHeight())));
 #endif
+  SDL_SyncWindow(sdl_window_);
+  FitWindowOnDisplay();
 }
 
 void WindowSDL::CenterOnConfiguredDisplay() {
