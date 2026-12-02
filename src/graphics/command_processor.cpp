@@ -10,10 +10,13 @@
  */
 
 #include <algorithm>
+#include <chrono>
 #include <cinttypes>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -40,6 +43,9 @@
 #include <rex/system/user_module.h>
 
 REXCVAR_DEFINE_BOOL(vsync, true, "GPU", "Enable vertical sync");
+REXCVAR_DEFINE_BOOL(gpu_log_wait_reg_mem, false, "GPU",
+                    "Diagnostic: every 5 s, log the WAIT_REG_MEM packets by what they poll - how "
+                    "many, how many slept and how long they waited");
 
 REXCVAR_DEFINE_BOOL(clear_memory_page_state, true, "GPU",
                     "Refresh page-valid state from GPU-written memory at frame end. "
@@ -1257,6 +1263,12 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
 
   bool is_memory = (wait_info & 0x10) != 0;
 
+  // gpu_log_wait_reg_mem: what the waits poll and how long they take, summed over 5 s.
+  const bool log_waits = REXCVAR_GET(gpu_log_wait_reg_mem);
+  const auto wait_start = log_waits ? std::chrono::steady_clock::now()
+                                    : std::chrono::steady_clock::time_point{};
+  uint32_t sleeps = 0;
+
   bool matched = false;
   do {
     uint32_t value = 0;
@@ -1306,6 +1318,7 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
           rex::thread::MaybeYield();
         } else {
           rex::thread::Sleep(std::chrono::milliseconds(wait / 0x100));
+          ++sleeps;
         }
         rex::thread::SyncMemory();
         ReturnFromWait();
@@ -1320,6 +1333,32 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
     }
   } while (!matched);
 
+  if (log_waits) {
+    struct Stats {
+      uint64_t waits = 0, sleeping_waits = 0, sleeps = 0, wait_us = 0;
+    };
+    static std::map<std::pair<uint32_t, uint32_t>, Stats> stats;  // (wait_info, address) -> stats
+    static auto last_report = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    Stats& s = stats[{wait_info, poll_reg_addr}];
+    ++s.waits;
+    s.sleeping_waits += sleeps ? 1 : 0;
+    s.sleeps += sleeps;
+    s.wait_us += uint64_t(
+        std::chrono::duration_cast<std::chrono::microseconds>(now - wait_start).count());
+    if (now - last_report >= std::chrono::seconds(5)) {
+      for (const auto& [key, v] : stats) {
+        REXGPU_INFO(
+            "WAIT_REG_MEM {} {:08X} (info {:02X}, wait {:X}): {} waits, {} slept ({} sleeps), "
+            "{:.1f} ms waiting in all, {:.0f} us a wait",
+            (key.first & 0x10) ? "memory" : "register", key.second, key.first, wait, v.waits,
+            v.sleeping_waits, v.sleeps, v.wait_us / 1000.0,
+            v.waits ? double(v.wait_us) / double(v.waits) : 0.0);
+      }
+      stats.clear();
+      last_report = now;
+    }
+  }
   return true;
 }
 
