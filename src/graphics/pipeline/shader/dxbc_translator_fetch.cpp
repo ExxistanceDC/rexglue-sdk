@@ -679,11 +679,20 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
   // the LOD bias - the same LOD as gradients scaled by 2^bias) rather than sample_d with
   // gradients from deriv_rt*: on Nvidia those came out wrong in the top-left pixel of every quad
   // inside the translated control flow (FM4's car select environment bake: Inf/NaN in every
-  // top-left pixel, magenta on the car paint; WARP computed them right). 3D/stacked textures
-  // keep sample_d (their second layer is sampled under a per-pixel condition).
+  // top-left pixel, magenta on the car paint; WARP computed them right). Stacked textures keep
+  // sample_d (their second layer is sampled under a per-pixel condition).
   const bool implicit_gradients = use_computed_lod && !instr.attributes.use_register_gradients &&
                                   instr.dimension != xenos::FetchOpDimension::k3DOrStacked &&
                                   instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap;
+  // tfetch3D of a 3D texture: sample_b as well (the 3D/stacked choice and the signedness are
+  // uniform - fetch constant bits). The gradients are still taken for the stacked case, scaled
+  // by 2^bias in a temp of their own so the LOD bias stays for sample_b. With sample_d, the same
+  // Nvidia fault broke the top-left pixel of every quad in FM4's tone-mapping 16x16x16 LUT fetch
+  // (RTX 4080 SUPER, driver 617.42: black or green speckle over the whole 3D view).
+  const bool implicit_gradients_3d =
+      use_computed_lod && !instr.attributes.use_register_gradients &&
+      instr.dimension == xenos::FetchOpDimension::k3DOrStacked &&
+      instr.attributes.mip_filter != xenos::TextureFilter::kBaseMap;
   if (instr.opcode == FetchOpcode::kGetTextureComputedLod &&
       (!use_computed_lod || instr.attributes.use_register_gradients)) {
     assert_always();
@@ -1451,8 +1460,15 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
           }
           assert_not_zero(grad_component_count);
           uint32_t grad_mask = (1 << grad_component_count) - 1;
-          // Convert the bias to a gradient scale.
-          a_.OpExp(lod_dest, lod_src);
+          // Convert the bias to a gradient scale (in grad_v_temp.w where the bias itself is still
+          // needed for sample_b of a 3D texture).
+          dxbc::Src grad_scale_src = lod_src;
+          if (implicit_gradients_3d) {
+            grad_scale_src = dxbc::Src::R(grad_v_temp, dxbc::Src::kWWWW);
+            a_.OpExp(dxbc::Dest::R(grad_v_temp, 0b1000), lod_src);
+          } else {
+            a_.OpExp(lod_dest, lod_src);
+          }
           // FIXME(Triang3l): Gradient exponent adjustment is currently not done
           // in getCompTexLOD, so don't do it here too.
 #if 0
@@ -1513,7 +1529,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
             a_.OpDerivRTXCoarse(dxbc::Dest::R(grad_h_lod_temp, grad_mask),
                                 dxbc::Src::R(coord_and_sampler_temp));
             a_.OpMul(dxbc::Dest::R(grad_h_lod_temp, grad_mask), dxbc::Src::R(grad_h_lod_temp),
-                     lod_src);
+                     grad_scale_src);
             a_.OpDerivRTYCoarse(dxbc::Dest::R(grad_v_temp, grad_mask),
                                 dxbc::Src::R(coord_and_sampler_temp));
             // FIXME(Triang3l): Gradient exponent adjustment is currently not
@@ -1523,7 +1539,8 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                      dxbc::Src::R(grad_v_temp),
                      dxbc::Src::R(grad_v_temp, dxbc::Src::kWWWW));
 #else
-            a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask), dxbc::Src::R(grad_v_temp), lod_src);
+            a_.OpMul(dxbc::Dest::R(grad_v_temp, grad_mask), dxbc::Src::R(grad_v_temp),
+                     grad_scale_src);
 #endif
           }
           if (instr.dimension == xenos::FetchOpDimension::k1D) {
@@ -1758,6 +1775,9 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
         xenos::FetchOpDimension srv_dimension = instr.dimension;
         uint32_t srv_grad_component_count = grad_component_count;
         bool layer_lerp_needed = false;
+        // The texture unit's derivatives with the LOD bias (sample_b): see implicit_gradients_3d.
+        const bool srv_implicit_gradients =
+            implicit_gradients || (implicit_gradients_3d && !is_stacked);
         if (is_stacked) {
           srv_dimension = xenos::FetchOpDimension::k2D;
           srv_grad_component_count = 2;
@@ -1840,7 +1860,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                                      texture_bindless_descriptor_index >> 2)
                            .Select(texture_bindless_descriptor_index & 3));
             }
-            if (implicit_gradients) {
+            if (srv_implicit_gradients) {
               a_.OpSampleB(dxbc::Dest::R(layer_value_temp, used_result_nonzero_components),
                            dxbc::Src::R(coord_and_sampler_temp), 3, srv_unsigned, sampler, lod_src);
             } else if (grad_v_temp != UINT32_MAX) {
@@ -1873,7 +1893,7 @@ void DxbcShaderTranslator::ProcessTextureFetchInstruction(
                                      texture_bindless_descriptor_index >> 2)
                            .Select(texture_bindless_descriptor_index & 3));
             }
-            if (implicit_gradients) {
+            if (srv_implicit_gradients) {
               a_.OpSampleB(dxbc::Dest::R(signed_temp, used_result_nonzero_components),
                            dxbc::Src::R(coord_and_sampler_temp), 3, srv_signed, sampler, lod_src);
             } else if (grad_v_temp != UINT32_MAX) {
