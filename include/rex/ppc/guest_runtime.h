@@ -27,6 +27,12 @@ namespace rex::system {
 class KernelState;
 }
 
+#if defined(__clang__) || defined(__GNUC__)
+#define REXRT_RETURNS_TWICE __attribute__((returns_twice))
+#else
+#define REXRT_RETURNS_TWICE
+#endif
+
 extern "C" {
 
 // MMIO (rex::runtime::MMIOHandler::global_handler()->CheckLoad / CheckStore).
@@ -48,11 +54,13 @@ void rexrt_global_lock_leave();
 uint64_t rexrt_global_lock_check();  // 0x8000 when no guest code holds it, else 0
 
 // setjmp / longjmp: this thread's buffer for a guest jmp_buf address (created), or nullptr if
-// setjmp never ran for it; the value longjmp passes (setjmp's return after the jump).
-void** rexrt_jmpbuf(uint32_t guest_buf_address);
-void** rexrt_jmpbuf_find(uint32_t guest_buf_address);
-void rexrt_jmpval_set(int value);
-int rexrt_jmpval_take();
+// setjmp never ran for it. rexrt_setjmp is the C runtime's own setjmp (a jump to it, so it saves
+// the caller's frame); call it as setjmp(buf) is lowered: rexrt_setjmp(buf, frame address).
+// rexrt_longjmp is the C runtime's longjmp (it unwinds the frames it skips).
+void* rexrt_jmpbuf(uint32_t guest_buf_address);
+void* rexrt_jmpbuf_find(uint32_t guest_buf_address);
+REXRT_RETURNS_TWICE int rexrt_setjmp(void* buf, void* frame);
+[[noreturn]] void rexrt_longjmp(void* buf, int value);
 [[noreturn]] void rexrt_abort();
 
 // Registration of a module's functions (ReXModule_Register) and of the DLL modules

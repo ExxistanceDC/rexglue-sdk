@@ -15,6 +15,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <csetjmp>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
@@ -36,13 +37,14 @@ namespace {
 // The hosted code's per-module inline counter, here once for all modules.
 std::atomic<int32_t> g_global_lock_count{0};
 
-struct JmpState {
-  std::unordered_map<uint32_t, std::array<void*, 5>> buffers;  // node-based: addresses stay put
-  int value = 0;
+// A C runtime jmp_buf (256 bytes, 16-aligned on Windows x64; glibc's is smaller).
+struct alignas(16) JmpBuffer {
+  unsigned char bytes[256];
 };
-JmpState& Jmp() {
-  static thread_local JmpState state;
-  return state;
+static_assert(sizeof(JmpBuffer) >= sizeof(jmp_buf));
+std::unordered_map<uint32_t, JmpBuffer>& JmpBuffers() {
+  static thread_local std::unordered_map<uint32_t, JmpBuffer> buffers;  // node-based: addresses stay put
+  return buffers;
 }
 
 }  // namespace
@@ -110,24 +112,31 @@ uint64_t rexrt_global_lock_check() {
   return g_global_lock_count.load() ? 0 : 0x8000;
 }
 
-void** rexrt_jmpbuf(uint32_t guest_buf_address) {
-  return Jmp().buffers[guest_buf_address].data();
+void* rexrt_jmpbuf(uint32_t guest_buf_address) {
+  return JmpBuffers()[guest_buf_address].bytes;
 }
 
-void** rexrt_jmpbuf_find(uint32_t guest_buf_address) {
-  auto& buffers = Jmp().buffers;
+void* rexrt_jmpbuf_find(uint32_t guest_buf_address) {
+  auto& buffers = JmpBuffers();
   auto it = buffers.find(guest_buf_address);
-  return it == buffers.end() ? nullptr : it->second.data();
+  return it == buffers.end() ? nullptr : it->second.bytes;
 }
 
-void rexrt_jmpval_set(int value) {
-  Jmp().value = value;
+// The C runtime's setjmp itself, reached by a jump: it sees the guest function's return address
+// and frame, exactly as when that function calls it directly (what the hosted code does).
+// Clang's __builtin_setjmp does not restore a Windows x64 frame correctly.
+#if defined(_WIN32)
+__attribute__((naked)) int rexrt_setjmp(void*, void*) {
+  __asm__ volatile("jmp *__imp___intrinsic_setjmp(%rip)");
 }
+#else
+__attribute__((naked)) int rexrt_setjmp(void*, void*) {
+  __asm__ volatile("jmp _setjmp@PLT");
+}
+#endif
 
-int rexrt_jmpval_take() {
-  const int value = Jmp().value;
-  Jmp().value = 0;
-  return value;
+void rexrt_longjmp(void* buf, int value) {
+  longjmp(*static_cast<jmp_buf*>(buf), value);
 }
 
 void rexrt_abort() {

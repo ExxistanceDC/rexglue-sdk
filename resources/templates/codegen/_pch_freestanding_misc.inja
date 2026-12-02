@@ -10,22 +10,20 @@
 //=============================================================================
 // Setjmp/Longjmp
 //
-// The compiler's own setjmp runs in the calling function's frame; the per-thread
-// buffers live in the runtime. __builtin_setjmp returns 1 after a jump, so the
-// value longjmp passes goes through the runtime. Unlike the C library's longjmp
-// it does not unwind the host frames it skips (guest code has no destructors).
+// The C runtime's own setjmp and longjmp, through the runtime (rexrt_setjmp is a
+// jump to it, so it saves this function's frame), with the per-thread buffers in
+// the runtime. Called as the compiler lowers setjmp(buf): with the frame address.
 //=============================================================================
 
 #define ppc_setjmp(guest_buf_addr) \
-  (__builtin_setjmp(rexrt_jmpbuf((guest_buf_addr))) ? rexrt_jmpval_take() : 0)
+  (rexrt_setjmp(rexrt_jmpbuf((guest_buf_addr)), __builtin_frame_address(0)))
 
-[[noreturn]] __attribute__((noinline)) inline void ppc_longjmp(u32 guest_buf_addr, int val) {
-  void** buf = rexrt_jmpbuf_find(guest_buf_addr);
+[[noreturn]] inline void ppc_longjmp(u32 guest_buf_addr, int val) {
+  void* buf = rexrt_jmpbuf_find(guest_buf_addr);
   if (!buf) {
     rexrt_abort();
   }
-  rexrt_jmpval_set(val ? val : 1);
-  __builtin_longjmp(buf, 1);
+  rexrt_longjmp(buf, val);
 }
 
 //=============================================================================
