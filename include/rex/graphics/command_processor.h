@@ -318,7 +318,7 @@ class CommandProcessor {
     uint32_t fetch[6] = {};
     uint32_t base_address = 0, base_length = 0, mips_address = 0, mips_length = 0;
   };
-  std::array<ObserverTextureRanges, 512> observer_texture_ranges_{};
+  std::array<ObserverTextureRanges, 4096> observer_texture_ranges_{};
 
   Shader* active_vertex_shader_ = nullptr;
   Shader* active_pixel_shader_ = nullptr;
