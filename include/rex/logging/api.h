@@ -24,6 +24,8 @@ REXCVAR_DECLARE(std::string, log_file);
 REXCVAR_DECLARE(bool, log_verbose);
 REXCVAR_DECLARE(bool, log_noisy);
 REXCVAR_DECLARE(int32_t, log_flush_interval);
+REXCVAR_DECLARE(int32_t, log_max_size_mb);
+REXCVAR_DECLARE(int32_t, log_max_files);
 
 namespace rex {
 
@@ -77,6 +79,19 @@ void ShutdownLogging();
  * concurrent logger cannot hit freed state.
  */
 void FlushLogging();
+
+/**
+ * The log file's names: the file the log writes and its rotated copies
+ * (<name>.1<ext>, ... up to LogConfig::file_max_count), whether they exist
+ * yet or not. Empty when the log has no file.
+ */
+std::vector<std::filesystem::path> LogFilePaths();
+
+/**
+ * Closes the log file and deletes it and its rotated copies. Logging goes
+ * on: the next line written starts a new file (with LogConfig::file_header).
+ */
+void ClearLogFile();
 
 /**
  * Register a new log category at runtime.

@@ -113,6 +113,22 @@ struct LogConfig {
   std::filesystem::path log_dir;
   uint64_t dir_budget_bytes = 0;
   std::chrono::seconds flush_interval{0};
+
+  /**
+   * Size cap of the log file (0 = none). A file that would grow past it is
+   * renamed <name>.1<ext> (an older <name>.1<ext> to .2, and so on) and a new
+   * one is started; file_max_count files are kept, the one written included.
+   */
+  uint64_t file_max_bytes = 0;
+  uint32_t file_max_count = 2;
+
+  /**
+   * Written as the first line of every file the log starts (formatted as a
+   * line of the "core" category), e.g. the application's version. The file
+   * itself is only created by the first line logged to it, so a session
+   * logging nothing (log_level = off) leaves no file.
+   */
+  std::string file_header;
 };
 
 }  // namespace rex

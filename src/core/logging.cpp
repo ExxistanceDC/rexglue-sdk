@@ -20,7 +20,8 @@
 #include <unordered_map>
 #include <vector>
 
-#include <spdlog/sinks/basic_file_sink.h>
+#include <spdlog/details/file_helper.h>
+#include <spdlog/sinks/base_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 
 #include <toml++/toml.hpp>
@@ -51,13 +52,138 @@ REXCVAR_DEFINE_INT32(log_flush_interval, 0, "Log", "Periodic flush interval in s
     .range(0, 60)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
+REXCVAR_DEFINE_INT32(log_max_size_mb, 0, "Log",
+                     "Log file size cap in MB: a full file is renamed <name>.1<ext> (older copies "
+                     "shift up) and a new one started (0 = no cap)")
+    .range(0, 4096)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+REXCVAR_DEFINE_INT32(log_max_files, 2, "Log",
+                     "With log_max_size_mb: the files a log keeps, the one being written included")
+    .range(1, 20)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
 namespace rex {
 
 namespace {
 
+// The log file. Opened by the first line written to it, so a session that logs nothing
+// (log_level = off) creates no file; capped at max_bytes (0 = none) by rotating over max_files
+// files (name.log, name.1.log, ...); Clear() deletes them, and the next line starts a new file.
+// Every file starts with the header line.
+class LogFileSink final : public spdlog::sinks::base_sink<std::mutex> {
+ public:
+  LogFileSink(std::filesystem::path path, uint64_t max_bytes, uint32_t max_files,
+              std::string header)
+      : path_(std::move(path)),
+        max_bytes_(max_bytes),
+        max_files_(std::max<uint32_t>(1, max_files)),
+        header_(std::move(header)) {}
+
+  // The file and its rotated copies (as many as a cap keeps; the file alone without one).
+  std::vector<std::filesystem::path> Paths() const {
+    std::vector<std::filesystem::path> paths{path_};
+    if (max_bytes_ > 0) {
+      for (uint32_t i = 1; i < max_files_; ++i) paths.push_back(Rotated(i));
+    }
+    return paths;
+  }
+
+  void Clear() {
+    std::lock_guard lock(mutex_);
+    file_.close();
+    open_ = false;
+    failed_ = false;
+    size_ = 0;
+    std::error_code ec;
+    for (const auto& path : Paths()) std::filesystem::remove(path, ec);
+  }
+
+ protected:
+  void sink_it_(const spdlog::details::log_msg& msg) override {
+    if (!Open()) return;
+    spdlog::memory_buf_t formatted;
+    formatter_->format(msg, formatted);
+    if (max_bytes_ > 0 && size_ > 0 && size_ + formatted.size() > max_bytes_) Rotate();
+    if (!open_) return;
+    file_.write(formatted);
+    size_ += formatted.size();
+  }
+
+  void flush_() override {
+    if (open_) file_.flush();
+  }
+
+ private:
+  std::filesystem::path Rotated(uint32_t index) const {
+    std::filesystem::path name = path_.stem();
+    name += "." + std::to_string(index);
+    name += path_.extension();
+    return path_.parent_path() / name;
+  }
+
+  // The file's folder is made as it opens (file_helper). A file that cannot be opened is not
+  // tried again until Clear().
+  bool Open() {
+    if (open_) return true;
+    if (failed_) return false;
+    try {
+      file_.open(path_.string(), false);
+      size_ = file_.size();
+    } catch (const spdlog::spdlog_ex&) {
+      failed_ = true;
+      return false;
+    }
+    open_ = true;
+    WriteHeader();
+    return true;
+  }
+
+  void WriteHeader() {
+    if (header_.empty()) return;
+    spdlog::details::log_msg msg(spdlog::source_loc{}, "core", spdlog::level::info, header_);
+    spdlog::memory_buf_t formatted;
+    formatter_->format(msg, formatted);
+    file_.write(formatted);
+    size_ += formatted.size();
+  }
+
+  // name.(n-2) -> name.(n-1), ..., name -> name.1, then a new name. A copy that cannot be renamed
+  // (another program has it open) is left; the file is started anew either way, so the cap holds.
+  void Rotate() {
+    file_.close();
+    std::error_code ec;
+    for (uint32_t i = max_files_ - 1; i > 0; --i) {
+      const std::filesystem::path from = i == 1 ? path_ : Rotated(i - 1);
+      if (!std::filesystem::exists(from, ec)) continue;
+      std::filesystem::remove(Rotated(i), ec);
+      std::filesystem::rename(from, Rotated(i), ec);
+    }
+    try {
+      file_.open(path_.string(), true);
+    } catch (const spdlog::spdlog_ex&) {
+      open_ = false;
+      failed_ = true;
+      return;
+    }
+    size_ = 0;
+    WriteHeader();
+  }
+
+  std::filesystem::path path_;
+  uint64_t max_bytes_;
+  uint32_t max_files_;
+  std::string header_;
+  spdlog::details::file_helper file_;
+  bool open_ = false;
+  bool failed_ = false;
+  uint64_t size_ = 0;
+};
+
 std::vector<LogCategoryEntry> g_registry;
 spdlog::sink_ptr g_console_sink;
 spdlog::sink_ptr g_file_sink;
+std::shared_ptr<LogFileSink> g_log_file;
 spdlog::sink_ptr g_early_sink;
 std::vector<spdlog::sink_ptr> g_extra_sinks;
 bool g_early_initialized = false;
@@ -118,10 +244,10 @@ void PruneLogDirectory(const std::filesystem::path& logs_dir, std::string_view a
   }
 }
 
+// The folder is made with the file, by its first line (LogFileSink).
 std::filesystem::path NextSequentialLogPath(const std::filesystem::path& logs_dir,
                                             std::string_view app_name) {
   std::error_code ec;
-  std::filesystem::create_directories(logs_dir, ec);
   std::string prefix = std::string(app_name) + "_";
   int max_seq = 0;
   for (const auto& entry : std::filesystem::directory_iterator(logs_dir, ec)) {
@@ -268,10 +394,12 @@ void InitLogging(const LogConfig& config) {
     resolved_path = NextSequentialLogPath(log_dir, config.app_name);
   }
   if (!resolved_path.empty()) {
-    auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(resolved_path.string(), false);
+    auto sink = std::make_shared<LogFileSink>(resolved_path, config.file_max_bytes,
+                                              config.file_max_count, config.file_header);
     sink->set_level(spdlog::level::trace);
     sink->set_pattern(config.file_pattern);
     g_file_sink = sink;
+    g_log_file = sink;
   }
 
   g_extra_sinks = config.extra_sinks;
@@ -320,6 +448,7 @@ void ShutdownLogging() {
   g_registry.clear();
   g_console_sink.reset();
   g_file_sink.reset();
+  g_log_file.reset();
   g_early_sink.reset();
   g_extra_sinks.clear();
   g_initialized = false;
@@ -331,6 +460,21 @@ void FlushLogging() {
   for (auto& entry : g_registry)
     if (entry.logger)
       entry.logger->flush();
+}
+
+std::vector<std::filesystem::path> LogFilePaths() {
+  std::lock_guard lock(g_mutex);
+  return g_log_file ? g_log_file->Paths() : std::vector<std::filesystem::path>{};
+}
+
+void ClearLogFile() {
+  std::shared_ptr<LogFileSink> file;
+  {
+    std::lock_guard lock(g_mutex);
+    file = g_log_file;
+  }
+  if (file)
+    file->Clear();
 }
 
 LogCategoryId RegisterLogCategory(const char* name) {
@@ -580,6 +724,12 @@ void ApplyLogCvarOverrides(LogConfig& config) {
   }
   if (rex::cvar::HasNonDefaultValue("log_flush_interval")) {
     config.flush_interval = std::chrono::seconds(REXCVAR_GET(log_flush_interval));
+  }
+  if (rex::cvar::HasNonDefaultValue("log_max_size_mb")) {
+    config.file_max_bytes = uint64_t(REXCVAR_GET(log_max_size_mb)) << 20;
+  }
+  if (rex::cvar::HasNonDefaultValue("log_max_files")) {
+    config.file_max_count = uint32_t(REXCVAR_GET(log_max_files));
   }
 }
 
