@@ -41,6 +41,10 @@ else()
     set(REXGLUE_USE_D3D12 OFF)
     option(REXGLUE_USE_VULKAN "Enable Vulkan graphics backend" ON)
 endif()
+# The DXBC shader translator in the runtime (rexcore): always with D3D12; without it on request, for
+# a host renderer of its own that takes the translator's DXBC to another API (FM4ever's native
+# renderer on Vulkan converts it to SPIR-V).
+option(REXGLUE_DXBC_TRANSLATOR "The DXBC shader translator in the runtime without the D3D12 backend" OFF)
 
 if(NOT REXGLUE_USE_D3D12 AND NOT REXGLUE_USE_VULKAN)
     message(FATAL_ERROR "At least one graphics backend must be enabled (REXGLUE_USE_D3D12 or REXGLUE_USE_VULKAN)")

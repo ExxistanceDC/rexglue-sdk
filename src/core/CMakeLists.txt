@@ -106,7 +106,7 @@ target_sources(rexcore PRIVATE
     ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/translator_disasm.cpp
     ${PROJECT_SOURCE_DIR}/src/graphics/util/draw.cpp
 )
-if(REXGLUE_USE_D3D12)
+if(REXGLUE_USE_D3D12 OR REXGLUE_DXBC_TRANSLATOR)
     target_sources(rexcore PRIVATE
         ${PROJECT_SOURCE_DIR}/thirdparty/dxbc/DXBCChecksum.cpp
         ${PROJECT_SOURCE_DIR}/src/graphics/pipeline/shader/dxbc.cpp
