@@ -13,7 +13,6 @@
 
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -112,14 +111,6 @@ class CommandProcessor {
   // for instance).
   virtual void IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                          uint32_t frontbuffer_height) = 0;
-  // This thread only (IGraphicsSystem::PresentDueSwapImages): the queued swap images that are
-  // due go out; when the next one is due (max: none queued).
-  std::chrono::steady_clock::time_point PresentDueSwapImages() {
-    if (next_queued_swap_image_ != std::chrono::steady_clock::time_point::max()) {
-      PresentQueuedSwapImages(false);
-    }
-    return next_queued_swap_image_;
-  }
 
   // May be called not only from the command processor thread when the command
   // processor is paused, and the termination of this function may be explicitly
@@ -180,15 +171,6 @@ class CommandProcessor {
   virtual void MakeCoherent();
   virtual void PrepareForWait();
   virtual void ReturnFromWait();
-  // Frame interpolation (GpuSwapSource::interpolated_more): images a backend's swap queued to
-  // present when due (next_queued_swap_image_), from this thread's waits and between packets -
-  // the due ones, or all of them (at the next swap, before observers draw over them).
-  virtual void PresentQueuedSwapImages(bool all) {}
-  // When the next queued swap image is due (max: none queued; kept by the backend).
-  std::chrono::steady_clock::time_point next_queued_swap_image_ =
-      std::chrono::steady_clock::time_point::max();
-  // Packets executed since the due time was last checked (a check every few dozen).
-  uint32_t packets_since_swap_image_check_ = 0;
 
   uint32_t ExecutePrimaryBuffer(uint32_t start_index, uint32_t end_index);
   virtual void OnPrimaryBufferEnd() {}

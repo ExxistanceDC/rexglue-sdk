@@ -84,7 +84,6 @@ class GraphicsSystem : public system::IGraphicsSystem {
                                bool blocking) override;
 
   bool AddObserver(system::IGpuObserver* observer) override;
-  std::chrono::steady_clock::time_point PresentDueSwapImages() override;
   // Registered observers, for the command processor thread. Lock-free: observers are only ever
   // appended, and a slot is published before the count that makes it visible.
   uint32_t observer_count() const { return observer_count_.load(std::memory_order_acquire); }

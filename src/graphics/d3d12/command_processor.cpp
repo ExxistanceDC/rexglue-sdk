@@ -10,7 +10,6 @@
  */
 
 #include <algorithm>
-#include <chrono>
 #include <cstdarg>
 #include <cstring>
 #include <sstream>
@@ -2012,55 +2011,10 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbu
     display_height = observer_source.display_height;
   }
 
-  // Frame interpolation: an observer's in-between images (GpuSwapSource::interpolated, then
-  // interpolated_more) are refreshed and presented first, each in a submission of its own within
-  // the frame; the frame's image follows. Each present keeps the one before queued - or, with a
-  // delay (interpolated_frame_delay_ns), goes out that long after the one before: the next one by
-  // the presenter's thread; with several in-between images (a game running at 30) all but the
-  // first by this thread when due (PresentQueuedSwapImages: from its waits, between packets, and
-  // from observers' waits), so it goes on with the game's next frame meanwhile instead of waiting
-  // for them (which held the game at 20 fps in Forza Motorsport 4's heavy pre-race scenes).
-  ID3D12Resource* const sources[] = {
-      from_observer ? static_cast<ID3D12Resource*>(observer_source.interpolated) : nullptr,
-      from_observer ? static_cast<ID3D12Resource*>(observer_source.interpolated_more[0]) : nullptr,
-      from_observer ? static_cast<ID3D12Resource*>(observer_source.interpolated_more[1]) : nullptr,
-      swap_texture_resource};
-  const auto delay = std::chrono::nanoseconds(observer_source.interpolated_frame_delay_ns);
-  const bool queue = from_observer && observer_source.interpolated_more[0] && delay.count();
-  SwapImage image = {nullptr,          swap_texture_srv_desc, frontbuffer_format,
-                     guest_output_width, guest_output_height,   display_width,
-                     display_height,     false,                 {},
-                     from_observer && observer_source.hdr10};
-  std::chrono::steady_clock::time_point next_present{};
-  if (queue) {
-    image.wait_submitted = observer_source.wait_submitted;
-    image.wait_context = observer_source.wait_context;
-  }
-  for (uint32_t index = 0; index < uint32_t(std::size(sources)); ++index) {
-    ID3D12Resource* const source = sources[index];
-    if (!source) continue;
-    image.source = source;
-    image.index = index;
-    image.frame_end = source == swap_texture_resource && !queue;
-    if (queue && next_present != std::chrono::steady_clock::time_point{}) {
-      image.at = next_present;
-      queued_swap_images_.push_back(image);
-      next_queued_swap_image_ = queued_swap_images_.front().at;
-      next_present += delay;
-      continue;
-    }
-    if (next_present != std::chrono::steady_clock::time_point{} && delay.count()) {
-      presenter->PresentNextAt(next_present);
-    }
-    RefreshSwapImage(image);
-    if (source != swap_texture_resource) {
-      next_present = (next_present == std::chrono::steady_clock::time_point{}
-                          ? std::chrono::steady_clock::now()
-                          : next_present) +
-                     delay;
-      if (BeginSubmission(true)) presenter->KeepNextPresentQueued();
-    }
-  }
+  const SwapImage image = {swap_texture_resource, swap_texture_srv_desc, frontbuffer_format,
+                           guest_output_width,    guest_output_height,   display_width,
+                           display_height,        from_observer && observer_source.hdr10};
+  RefreshSwapImage(image);
 
   // End the frame even if did not present for any reason (the image refresher
   // was not called), to prevent leaking per-frame resources.
@@ -2074,12 +2028,11 @@ bool D3D12CommandProcessor::RefreshSwapImage(const SwapImage& image) {
   const xenos::TextureFormat frontbuffer_format = image.format;
   const uint32_t guest_output_width = image.guest_width, guest_output_height = image.guest_height;
   ID3D12Resource* const source = image.source;
-  const bool frame_end = image.frame_end;
   const bool hdr10 = image.hdr10;
   return presenter->RefreshGuestOutput(
       guest_output_width, guest_output_height, image.display_width, image.display_height,
       [this, presenter, &swap_texture_srv_desc, frontbuffer_format, swap_texture_resource = source,
-       guest_output_width, guest_output_height, frame_end,
+       guest_output_width, guest_output_height,
        hdr10](ui::Presenter::GuestOutputRefreshContext& context) -> bool {
         const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
         ID3D12Device* device = provider.GetDevice();
@@ -2114,7 +2067,7 @@ bool D3D12CommandProcessor::RefreshSwapImage(const SwapImage& image) {
           PushTransitionBarrier(guest_output_resource, D3D12_RESOURCE_STATE_COPY_DEST,
                                 ui::d3d12::D3D12Presenter::kGuestOutputInternalState);
           SubmitBarriers();
-          EndSubmission(frame_end);
+          EndSubmission(true);
           return true;
         }
 
@@ -2373,30 +2326,9 @@ bool D3D12CommandProcessor::RefreshSwapImage(const SwapImage& image) {
         // presenter so it can submit its own commands for displaying it to the
         // queue.
         SubmitBarriers();
-        EndSubmission(frame_end);
+        EndSubmission(true);
         return true;
       });
-}
-
-void D3D12CommandProcessor::PresentQueuedSwapImages(bool all) {
-  if (queued_swap_images_.empty() || !graphics_system_ || !graphics_system_->presenter()) return;
-  const auto now = std::chrono::steady_clock::now();
-  while (!queued_swap_images_.empty() && (all || queued_swap_images_.front().at <= now)) {
-    const SwapImage image = queued_swap_images_.front();
-    queued_swap_images_.pop_front();
-    // The observer's work producing it on the queue first (it may submit it from its own thread).
-    if (image.wait_submitted) image.wait_submitted(image.wait_context, image.index);
-    if (!BeginSubmission(true)) {
-      queued_swap_images_.clear();
-      break;
-    }
-    // Kept queued after the one before (vsync), in a submission of its own like at the swap.
-    graphics_system_->presenter()->KeepNextPresentQueued();
-    RefreshSwapImage(image);
-    BeginSubmission(true);
-  }
-  next_queued_swap_image_ = queued_swap_images_.empty() ? std::chrono::steady_clock::time_point::max()
-                                                        : queued_swap_images_.front().at;
 }
 
 void D3D12CommandProcessor::OnPrimaryBufferEnd() {

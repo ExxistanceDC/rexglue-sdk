@@ -238,19 +238,11 @@ void CommandProcessor::WorkerThreadMain() {
       PrepareForWait();
       uint32_t loop_count = 0;
       do {
-        // Swap images queued for later (frame interpolation) go out when due.
-        PresentQueuedSwapImages(false);
-        // If we spin around too much, revert to a "low-power" state - until the next queued
-        // swap image at the latest.
+        // If we spin around too much, revert to a "low-power" state.
         if (loop_count > 500) {
-          auto wait_time = std::chrono::microseconds(5000);
-          if (next_queued_swap_image_ != std::chrono::steady_clock::time_point::max()) {
-            wait_time = std::clamp(std::chrono::duration_cast<std::chrono::microseconds>(
-                                       next_queued_swap_image_ - std::chrono::steady_clock::now()),
-                                   std::chrono::microseconds(0), wait_time);
-          }
+          const int wait_time_ms = 5;
           rex::thread::Wait(write_ptr_index_event_.get(), true,
-                            std::chrono::duration_cast<std::chrono::milliseconds>(wait_time));
+                            std::chrono::milliseconds(wait_time_ms));
         }
 
         rex::thread::MaybeYield();
@@ -919,14 +911,6 @@ bool CommandProcessor::ExecutePacket(memory::RingBuffer* reader) {
     REXGPU_WARN("GPU packet is CDCDCDCD - probably read uninitialized memory!");
   }
 
-  // A queued swap image due while the frame's commands keep this thread busy goes out between
-  // its packets, not late at the next wait.
-  if (next_queued_swap_image_ != std::chrono::steady_clock::time_point::max() &&
-      ++packets_since_swap_image_check_ >= 32) {
-    packets_since_swap_image_check_ = 0;
-    if (std::chrono::steady_clock::now() >= next_queued_swap_image_) PresentQueuedSwapImages(false);
-  }
-
   switch (packet_type) {
     case 0x00:
       return ExecutePacketType0(reader, packet);
@@ -1232,8 +1216,6 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(memory::RingBuffer* reader, ui
   uint32_t frontbuffer_height = reader->ReadAndSwap<uint32_t>();
   reader->AdvanceRead((count - 4) * sizeof(uint32_t));
 
-  // The last swap's images still queued go out now, before observers draw this frame's over them.
-  PresentQueuedSwapImages(true);
   if (graphics_system_->observer_count()) {
     system::GpuSwapInfo swap;
     swap.frontbuffer_address = frontbuffer_ptr;
@@ -1374,7 +1356,6 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
                                  : std::chrono::microseconds(std::chrono::milliseconds(wait / 0x100)));
           ++sleeps;
         }
-        PresentQueuedSwapImages(false);
         rex::thread::SyncMemory();
         ReturnFromWait();
 
