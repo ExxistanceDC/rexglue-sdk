@@ -15,6 +15,7 @@
 
 #include <chrono>
 
+#include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/devices/host_path_entry.h>
 
 REXCVAR_DEFINE_BOOL(allow_game_relative_writes, false, "Filesystem",
@@ -221,6 +222,12 @@ PathAttributes VirtualFileSystem::QueryAttributes(const std::string_view path) {
 AttributeCacheStats VirtualFileSystem::attribute_cache_stats() {
   std::lock_guard lock(attribute_cache_mutex_);
   return attribute_cache_stats_;
+}
+
+void VirtualFileSystem::set_attribute_cache_mode(AttributeCacheMode mode) {
+  attribute_cache_mode_.store(mode);
+  // The same rule for the names a host-path device was found not to hold.
+  HostPathDevice::set_missing_name_mode(mode);
 }
 
 Entry* VirtualFileSystem::ResolvePathOnDevice(const std::string_view path, bool* out_cacheable,

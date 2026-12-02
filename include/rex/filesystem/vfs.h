@@ -45,12 +45,6 @@ struct PathAttributes {
   bool operator==(const PathAttributes&) const = default;
 };
 
-enum class AttributeCacheMode : uint8_t {
-  kOff,     // every query resolved
-  kOn,      // answers on query_cacheable devices kept until ContentGeneration moves
-  kVerify,  // every query resolved and compared with the kept answer (a development check)
-};
-
 /// One QueryAttributes call, for an observer (development tools: a trace, the verify count).
 struct AttributeQueryEvent {
   std::string_view path;
@@ -87,7 +81,8 @@ class VirtualFileSystem {
   /// returned without the global lock. A miss is kept as well: a game asking again whether a
   /// file exists on the disc or in a content package costs no host query.
   PathAttributes QueryAttributes(const std::string_view path);
-  void set_attribute_cache_mode(AttributeCacheMode mode) { attribute_cache_mode_.store(mode); }
+  /// Also sets the host-path devices' memory of missing names (HostPathDevice::ResolvePath).
+  void set_attribute_cache_mode(AttributeCacheMode mode);
   AttributeCacheMode attribute_cache_mode() const { return attribute_cache_mode_.load(); }
   /// Called after every QueryAttributes, outside the VFS's locks. Set before the guest runs.
   void set_attribute_query_observer(std::function<void(const AttributeQueryEvent&)> observer) {

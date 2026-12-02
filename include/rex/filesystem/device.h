@@ -24,10 +24,18 @@ namespace rex::filesystem {
 /// A count of the changes that can alter what a guest path resolves to or the attributes it
 /// reports: devices and symbolic links registered or removed, entries created, deleted, renamed,
 /// resized or given new attributes or times, writes to a device whose answers may be cached, and
-/// host-side changes to mounted content. VirtualFileSystem's attribute cache drops its answers
-/// whenever it moves.
+/// host-side changes to mounted content. VirtualFileSystem's attribute cache and HostPathDevice's
+/// missing names are dropped whenever it moves.
 uint64_t ContentGeneration();
 void NoteContentChange();
+
+/// What may be kept about query_cacheable devices while ContentGeneration stays put:
+/// VirtualFileSystem's file-attribute answers and HostPathDevice's missing names.
+enum class AttributeCacheMode : uint8_t {
+  kOff,     // every query resolved
+  kOn,      // answers on query_cacheable devices kept until ContentGeneration moves
+  kVerify,  // every query resolved and compared with the kept answer (a development check)
+};
 
 class Device {
  public:

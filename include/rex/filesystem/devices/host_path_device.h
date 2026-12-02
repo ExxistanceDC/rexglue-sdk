@@ -11,10 +11,12 @@
 
 #pragma once
 
+#include <cstdint>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <rex/filesystem.h>
 #include <rex/filesystem/device.h>
@@ -50,6 +52,20 @@ class HostPathDevice : public Device {
   uint32_t sectors_per_allocation_unit() const override { return 1; }
   uint32_t bytes_per_sector() const override { return 0x200; }
 
+  /// Missing names on query_cacheable devices (ResolvePath): kOn answers a name already found in
+  /// none of a directory's host entries without asking the host again, while ContentGeneration
+  /// stays put; kOff always asks; kVerify always asks and compares. For every HostPathDevice;
+  /// VirtualFileSystem::set_attribute_cache_mode sets it.
+  static void set_missing_name_mode(AttributeCacheMode mode);
+  static AttributeCacheMode missing_name_mode();
+  struct MissingNameStats {
+    uint64_t answered = 0;    // lookups answered from a kept missing name (kOn)
+    uint64_t kept = 0;        // missing names kept
+    uint64_t verified = 0;    // kVerify: kept missing names checked against the host
+    uint64_t mismatches = 0;  // ... and found there after all
+  };
+  static MissingNameStats missing_name_stats();
+
  private:
   void PopulateEntry(HostPathEntry* parent_entry);
 
@@ -63,7 +79,14 @@ class HostPathDevice : public Device {
     bool built = false;
     uint64_t write_timestamp = 0;
     std::unordered_map<std::string, FileInfo> by_folded_name;  // utf8_lower_ascii(name)
+    // Names (utf8_lower_ascii) ResolvePath looked up here and found neither as given nor in any
+    // casing, valid while ContentGeneration() is missing_generation (query_cacheable devices).
+    uint64_t missing_generation = 0;
+    std::unordered_set<std::string> missing;
   };
+  // ResolvePath's fallback for a name the in-memory tree lacks under `parent`: the host entry, or
+  // nullptr. Answers from, and adds to, the directory's missing names.
+  Entry* ResolveMissingChild(HostPathEntry* parent, std::string_view part);
   std::mutex directory_index_mutex_;
   std::unordered_map<std::string, DirectoryIndex> directory_index_;  // by host path (UTF-8)
 

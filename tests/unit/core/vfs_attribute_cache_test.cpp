@@ -110,6 +110,7 @@ TEST_CASE("VFS attribute cache verify mode compares every kept answer", "[filesy
   CHECK(stats.hits == 0);
   CHECK(stats.verified == 2);
   CHECK(stats.mismatches == 0);
+  vfs.set_attribute_cache_mode(AttributeCacheMode::kOn);  // the device-wide mode too
 }
 
 TEST_CASE("VFS attribute cache keeps nothing for a writable device", "[filesystem][vfs]") {
@@ -147,6 +148,84 @@ TEST_CASE("VFS attribute cache drops its answers on a change through the VFS",
   REQUIRE(vfs.DeletePath("dlc:\\new.bin"));
   CHECK_FALSE(vfs.QueryAttributes("dlc:\\new.bin").found);
   CHECK(vfs.QueryAttributes("dlc:\\new.bin") == Resolved(vfs, "dlc:\\new.bin"));
+}
+
+namespace {
+// The process-wide missing-name mode, back to its default when a test ends.
+struct MissingNameModeScope {
+  explicit MissingNameModeScope(AttributeCacheMode mode) {
+    HostPathDevice::set_missing_name_mode(mode);
+  }
+  ~MissingNameModeScope() { HostPathDevice::set_missing_name_mode(AttributeCacheMode::kOn); }
+};
+}  // namespace
+
+TEST_CASE("HostPathDevice answers a name found missing again without the host",
+          "[filesystem][vfs]") {
+  ScopedFolder folder("missing");
+  VirtualFileSystem vfs;
+  MissingNameModeScope scope(AttributeCacheMode::kOn);
+  Mount(vfs, folder, "\\Content", "dlc:", false, true);
+  const auto before = HostPathDevice::missing_name_stats();
+
+  CHECK(vfs.ResolvePath("dlc:\\dir\\media\\db\\patch\\1000_merge.slt") == nullptr);
+  CHECK(vfs.ResolvePath("dlc:\\dir\\media\\db\\patch\\2000_merge.slt") == nullptr);
+  CHECK(vfs.ResolvePath("dlc:\\DIR\\MEDIA\\x.bin") == nullptr);  // any casing
+  CHECK(vfs.ResolvePath("dlc:\\dir\\other.bin") == nullptr);     // another name: asked
+  CHECK(vfs.ResolvePath("dlc:\\file.bin") != nullptr);           // what exists, as ever
+  CHECK(vfs.ResolvePath("dlc:\\dir") != nullptr);
+  const auto s = HostPathDevice::missing_name_stats();
+  CHECK(s.kept - before.kept == 2);          // dir\media, dir\other.bin
+  CHECK(s.answered - before.answered == 2);  // the second patch, the upper-case path
+
+  // A change anywhere drops the names kept: a folder made since is found.
+  std::filesystem::create_directories(folder.root() / "dir" / "media");
+  rex::filesystem::NoteContentChange();
+  CHECK(vfs.ResolvePath("dlc:\\dir\\media") != nullptr);
+  CHECK(vfs.ResolvePath("dlc:\\dir\\media\\db") == nullptr);
+}
+
+TEST_CASE("HostPathDevice keeps no missing name on a device that is not cacheable",
+          "[filesystem][vfs]") {
+  ScopedFolder folder("missing_rw");
+  VirtualFileSystem vfs;
+  MissingNameModeScope scope(AttributeCacheMode::kOn);
+  Mount(vfs, folder, "\\Save", "save:", false, false);
+  const auto before = HostPathDevice::missing_name_stats();
+  CHECK(vfs.ResolvePath("save:\\dir\\new.bin") == nullptr);
+  folder.Write("dir/new.bin", "x");  // a host-side write, as a save device may see
+  CHECK(vfs.ResolvePath("save:\\dir\\new.bin") != nullptr);
+  CHECK(HostPathDevice::missing_name_stats().kept == before.kept);
+}
+
+TEST_CASE("HostPathDevice missing names: off asks the host each time, verify compares",
+          "[filesystem][vfs]") {
+  ScopedFolder folder("missing_modes");
+  VirtualFileSystem vfs;
+  Mount(vfs, folder, "\\Content", "dlc:", false, true);
+  {
+    vfs.set_attribute_cache_mode(AttributeCacheMode::kOff);  // sets the device mode too
+    MissingNameModeScope scope(AttributeCacheMode::kOff);
+    CHECK(HostPathDevice::missing_name_mode() == AttributeCacheMode::kOff);
+    const auto before = HostPathDevice::missing_name_stats();
+    CHECK(vfs.ResolvePath("dlc:\\dir\\late.bin") == nullptr);
+    folder.Write("dir/late.bin", "x");  // behind the VFS: seen, with nothing kept
+    CHECK(vfs.ResolvePath("dlc:\\dir\\late.bin") != nullptr);
+    CHECK(HostPathDevice::missing_name_stats().kept == before.kept);
+  }
+  {
+    MissingNameModeScope scope(AttributeCacheMode::kVerify);
+    const auto before = HostPathDevice::missing_name_stats();
+    CHECK(vfs.ResolvePath("dlc:\\dir\\later.bin") == nullptr);
+    CHECK(vfs.ResolvePath("dlc:\\dir\\later.bin") == nullptr);  // resolved and compared
+    folder.Write("dir/later.bin", "x");  // behind the VFS: verify still finds it, and says so
+    CHECK(vfs.ResolvePath("dlc:\\dir\\later.bin") != nullptr);
+    const auto s = HostPathDevice::missing_name_stats();
+    CHECK(s.answered == before.answered);
+    CHECK(s.verified - before.verified == 2);
+    CHECK(s.mismatches - before.mismatches == 1);
+  }
+  vfs.set_attribute_cache_mode(AttributeCacheMode::kOn);
 }
 
 TEST_CASE("VFS attribute cache drops its answers on a mount", "[filesystem][vfs]") {
