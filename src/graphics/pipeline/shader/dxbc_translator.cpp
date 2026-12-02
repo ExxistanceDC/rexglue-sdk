@@ -975,10 +975,22 @@ void DxbcShaderTranslator::CompleteVertexOrDomainShader() {
                            uint32_t(CbufferRegister::kClipCorrection), row, swizzle);
     };
     a_.OpIf(true, correction(4, dxbc::Src::kXXXX));
-    for (uint32_t i = 0; i < 4; ++i) {
+    for (uint32_t i : {0u, 1u, 3u}) {
       a_.OpDP4(dxbc::Dest::R(temp, UINT32_C(1) << i), dxbc::Src::R(system_temp_position_),
                correction(i, dxbc::Src::kXYZW));
     }
+    // Bit 1 of the enable word: keep the NDC depth (z' = z * w' / w) - geometry on the far plane
+    // stays there, and draws moved differently keep the depth order they were drawn with.
+    a_.OpAnd(dxbc::Dest::R(temp, 0b0100), correction(4, dxbc::Src::kXXXX), dxbc::Src::LU(2));
+    a_.OpIf(true, dxbc::Src::R(temp, dxbc::Src::kZZZZ));
+    a_.OpDiv(dxbc::Dest::R(temp, 0b0100), dxbc::Src::R(temp, dxbc::Src::kWWWW),
+             dxbc::Src::R(system_temp_position_, dxbc::Src::kWWWW));
+    a_.OpMul(dxbc::Dest::R(temp, 0b0100), dxbc::Src::R(temp, dxbc::Src::kZZZZ),
+             dxbc::Src::R(system_temp_position_, dxbc::Src::kZZZZ));
+    a_.OpElse();
+    a_.OpDP4(dxbc::Dest::R(temp, 0b0100), dxbc::Src::R(system_temp_position_),
+             correction(2, dxbc::Src::kXYZW));
+    a_.OpEndIf();
     a_.OpMov(dxbc::Dest::R(system_temp_position_), dxbc::Src::R(temp));
     a_.OpEndIf();
   }
