@@ -199,16 +199,17 @@ class DxbcShaderTranslator : public ShaderTranslator {
     kFetchConstants,
     kDescriptorIndices,
     // Only with set_clip_correction: float4 [6] - rows 0-3 a matrix, [4].x the enable word (as
-    // bits: 1 = apply it, 2 = keep the NDC depth), [4].yzw the vertex eye shift, [5].xyz the pixel
-    // eye shift (set_eye_lanes).
+    // bits: 1 = apply it, 2 = keep the NDC depth from [5].w on), [4].yzw the vertex eye shift,
+    // [5].xyz the pixel eye shift (set_eye_lanes).
     kClipCorrection,
   };
 
   // Clip correction (frame interpolation, a native renderer redrawing a frame with its objects and
   // camera moved): vertex and domain shaders multiply their guest clip-space position (after W,
   // XY/W and Z/W are undone, and after user clip planes, before the NDC scale and offset) by the
-  // matrix in kClipCorrection when its enable word is nonzero; with bit 1 of the enable word set,
-  // z becomes z * w' / w instead (the vertex keeps its NDC depth). The host binds kClipCorrection to
+  // matrix in kClipCorrection when its enable word is nonzero; with bit 1 of the enable word set, a
+  // vertex with w > 0 and an NDC depth (z / w) of at least [5].w keeps it - z becomes z * w' / w
+  // (geometry on the far plane stays there). The host binds kClipCorrection to
   // every draw (e.g. as root constants), the enable word 0 for the original frame. Off by default
   // (shaders then declare no such constant buffer).
   void set_clip_correction(bool enable) { clip_correction_ = enable; }
