@@ -31,6 +31,15 @@ bool DynamicLibrary::Load(const std::filesystem::path& path, SymbolResolution /*
   return handle_ != nullptr;
 }
 
+bool DynamicLibrary::LoadIfLoaded(const std::filesystem::path& path) {
+  Close();
+  HMODULE module = nullptr;
+  // Adds a reference, which Close's FreeLibrary drops.
+  if (!GetModuleHandleExW(0, path.c_str(), &module)) return false;
+  handle_ = static_cast<void*>(module);
+  return true;
+}
+
 void DynamicLibrary::Close() {
   if (handle_) {
     FreeLibrary(static_cast<HMODULE>(handle_));

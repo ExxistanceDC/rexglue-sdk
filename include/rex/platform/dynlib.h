@@ -31,6 +31,9 @@ class DynamicLibrary {
   DynamicLibrary& operator=(DynamicLibrary&& other) noexcept;
 
   bool Load(const std::filesystem::path& path, SymbolResolution mode = SymbolResolution::kLazy);
+  // The library only if the process has it loaded already (RTLD_NOLOAD; GetModuleHandleEx): never loads
+  // one from disk. For a tool that attaches itself, such as RenderDoc.
+  bool LoadIfLoaded(const std::filesystem::path& path);
   void Close();
   explicit operator bool() const { return handle_ != nullptr; }
 

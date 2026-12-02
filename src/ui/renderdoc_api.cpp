@@ -28,9 +28,17 @@ std::unique_ptr<RenderDocAPI> RenderDocAPI::CreateIfConnected() {
   // Try to load the RenderDoc library. If RenderDoc is attached, the library
   // should already be loaded into the process and this will increment the
   // reference count. If not attached, the load will fail and we return nullptr.
+#if REX_PLATFORM_WIN32
   if (!renderdoc_api->library_.Load(platform::lib_names::kRenderDoc)) {
     return nullptr;
   }
+#else
+  // Only an attached RenderDoc: dlopen loads an installed librenderdoc.so from the system's library path
+  // (SteamOS ships one), and RenderDoc loaded that way hooks Vulkan and draws its capture overlay.
+  if (!renderdoc_api->library_.LoadIfLoaded(platform::lib_names::kRenderDoc)) {
+    return nullptr;
+  }
+#endif
   get_api = renderdoc_api->library_.GetSymbol<pRENDERDOC_GetAPI>("RENDERDOC_GetAPI");
 
   // get_api will be null if RenderDoc is not connected, or the API isn't
