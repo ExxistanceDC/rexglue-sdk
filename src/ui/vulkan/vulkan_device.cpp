@@ -10,6 +10,7 @@
  */
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <unordered_map>
@@ -247,6 +248,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         // A host renderer keeping 24-bit unorm depth in a 32-bit float image (devices without
         // D24_UNORM_S8_UINT) sets its depth bias in unorm units.
         XE_UI_VULKAN_STRUCT_EXTENSION(EXT_depth_bias_control)
+        if (std::getenv("FM4_VULKAN_PIPELINE_STATS")) {
+          XE_UI_VULKAN_STRUCT_EXTENSION(KHR_pipeline_executable_properties)
+        }
       }
     }
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 1, 0)) {
@@ -326,6 +330,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
   VulkanFeatures<VkPhysicalDeviceDepthBiasControlFeaturesEXT,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_BIAS_CONTROL_FEATURES_EXT>
       features_EXT_depth_bias_control;
+  VulkanFeatures<VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR,
+                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR>
+      features_KHR_pipeline_executable_properties;
   const bool all_features = with_gpu_emulation && REXCVAR_GET(vulkan_enable_all_features);
   VulkanFeatures<VkPhysicalDeviceVulkan13Features,
                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES>
@@ -370,6 +377,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_EXT_depth_bias_control) {
       features_EXT_depth_bias_control.Link(supported_features_2, device_create_info);
+    }
+    if (device->extensions_.ext_KHR_pipeline_executable_properties) {
+      features_KHR_pipeline_executable_properties.Link(supported_features_2, device_create_info);
     }
     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 3, 0)) {
       features_1_3.Link(supported_features_2, device_create_info);
@@ -803,6 +813,9 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
     }
     if (device->extensions_.ext_EXT_depth_bias_control) {
       enable_all(features_EXT_depth_bias_control);
+    }
+    if (device->extensions_.ext_KHR_pipeline_executable_properties) {
+      enable_all(features_KHR_pipeline_executable_properties);
     }
     REXLOG_INFO("* every supported feature (vulkan_enable_all_features)");
   }

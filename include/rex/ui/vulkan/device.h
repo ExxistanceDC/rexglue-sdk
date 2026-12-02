@@ -203,6 +203,9 @@ class VulkanDevice {
     bool ext_EXT_conditional_rendering = false;  // #82
     bool ext_EXT_sample_locations = false;       // #144
     bool ext_EXT_depth_bias_control = false;     // #284
+    // Also only while the environment has FM4_VULKAN_PIPELINE_STATS (a test aid: the host renderer
+    // reads each pipeline's driver statistics).
+    bool ext_KHR_pipeline_executable_properties = false;  // #270
   };
 
   const Extensions& extensions() const { return extensions_; }
