@@ -155,6 +155,11 @@ X_STATUS XFile::ReadInternal(uint32_t buffer_guest_address, uint32_t buffer_leng
                                         memory::PageAccess::kReadWrite) {
           result = X_STATUS_ACCESS_VIOLATION;
         } else {
+          // Read-watched data there (Memory::WatchPhysicalMemoryReads) goes in before the file's.
+          if (buffer_physical_heap) {
+            memory()->ProvidePhysicalMemory(
+                buffer_physical_heap->GetPhysicalAddress(buffer_guest_address), buffer_length);
+          }
           result = file_->ReadSync(
               std::span<uint8_t>(
                   buffer_physical_heap

@@ -279,6 +279,8 @@ uint32_t XmaContext::GetCurrentInputBufferSize(XMA_CONTEXT_DATA* data) {
 }
 
 uint8_t* XmaContext::GetCurrentInputBuffer(XMA_CONTEXT_DATA* data) {
+  memory()->ProvidePhysicalMemory(data->GetCurrentInputBufferAddress(),
+                                  GetCurrentInputBufferSize(data));
   return memory()->TranslatePhysical(data->GetCurrentInputBufferAddress());
 }
 
@@ -289,6 +291,9 @@ uint32_t XmaContext::GetAmountOfBitsToRead(uint32_t remaining_stream_bits, uint3
 const uint8_t* XmaContext::GetNextPacket(XMA_CONTEXT_DATA* data, uint32_t next_packet_index,
                                          uint32_t current_input_packet_count) {
   if (next_packet_index < current_input_packet_count) {
+    memory()->ProvidePhysicalMemory(
+        data->GetCurrentInputBufferAddress() + next_packet_index * kBytesPerPacket,
+        kBytesPerPacket);
     return memory()->TranslatePhysical(data->GetCurrentInputBufferAddress()) +
            next_packet_index * kBytesPerPacket;
   }
@@ -304,6 +309,7 @@ const uint8_t* XmaContext::GetNextPacket(XMA_CONTEXT_DATA* data, uint32_t next_p
     return nullptr;
   }
 
+  memory()->ProvidePhysicalMemory(next_buffer_address, kBytesPerPacket);
   return memory()->TranslatePhysical(next_buffer_address);
 }
 
@@ -334,6 +340,7 @@ memory::RingBuffer XmaContext::PrepareOutputRingBuffer(XMA_CONTEXT_DATA* data) {
         id(), output_capacity, kOutputMaxSizeBytes);
   }
 
+  memory()->ProvidePhysicalMemory(data->output_buffer_ptr, output_capacity);
   uint8_t* output_buffer = memory()->TranslatePhysical(data->output_buffer_ptr);
 
   memory::RingBuffer output_rb(output_buffer, output_capacity);
@@ -728,6 +735,7 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
   if (next_input_offset == kBitsPerPacketHeader) {
     SwapInputBuffer(data);
     if (data->IsAnyInputBufferValid()) {
+      memory()->ProvidePhysicalMemory(data->GetCurrentInputBufferAddress(), kBytesPerPacket);
       next_input_offset = xma::GetPacketFrameOffset(
           memory()->TranslatePhysical(data->GetCurrentInputBufferAddress()));
 

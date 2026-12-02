@@ -10,6 +10,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -254,6 +255,8 @@ class BaseHeap {
   // protection, so silently unprotecting here would disable the watch forever.
   // Only PhysicalHeap tracks this; every other heap has no watch state.
   virtual bool IsHostPageWriteWatched(uint32_t host_page_number) const { return false; }
+  // Whether a host page is read-watched (Memory::WatchPhysicalMemoryReads): it stays inaccessible.
+  virtual bool IsHostPageReadWatched(uint32_t /*host_page_number*/) const { return false; }
 
   void Initialize(memory::Memory* memory, uint8_t* membase, HeapType heap_type, uint32_t heap_base,
                   uint32_t heap_size, uint32_t page_size, uint32_t host_address_offset = 0);
@@ -322,8 +325,16 @@ class PhysicalHeap : public BaseHeap {
 
   uint32_t GetPhysicalAddress(uint32_t address) const;
 
+  // Read watches of this view (Memory::WatchPhysicalMemoryReads; global critical region held): the
+  // host pages of [physical_address, +length) made inaccessible, or given back the access they have
+  // without the watch (the guest's protection, read-only where write-watched).
+  void WatchReads(uint32_t physical_address, uint32_t length, bool watch);
+
  protected:
   bool IsHostPageWriteWatched(uint32_t host_page_number) const override;
+  bool IsHostPageReadWatched(uint32_t host_page_number) const override;
+  // The access a host page of this view has without a read watch.
+  rex::memory::PageAccess UnwatchedHostPageAccess(uint32_t host_page_number) const;
 
   // Allocation on these heaps delegates to parent_heap_, whose own reconcile
   // pass takes the global critical region. Acquire whenever this heap or its
@@ -340,6 +351,8 @@ class PhysicalHeap : public BaseHeap {
     // Whether writing to each page should result trigger invalidation
     // callbacks.
     uint64_t notify_on_invalidation;
+    // Whether each page is read-watched (inaccessible until its data is provided).
+    uint64_t read_watch;
   };
   // Protected by global_critical_region. Flags for each 64 system pages,
   // interleaved as blocks, so bit scan can be used to quickly extract ranges.
@@ -510,6 +523,35 @@ class Memory {
       std::unique_lock<std::recursive_mutex> global_lock_locked_once, uint32_t virtual_address,
       uint32_t length, bool is_write, bool unwatch_exact_range, bool unprotect = true);
 
+  // Read watches: data that is not in guest memory yet, provided on its first access. While a
+  // physical range is read-watched, its pages are inaccessible in all three guest views of physical
+  // memory (0xA0000000, 0xC0000000, 0xE0000000); the guest's first read or write of such a page
+  // (any thread, host code through those views too) calls the read-watch callback with the
+  // page's physical range, and the access is retried once it returns. The callback is called
+  // without the SDK holding the global critical region (it may wait for the data; the caller's
+  // own outer scopes may still hold it); it writes the data through the physical view
+  // (physical_membase) and unwatches what it provided, at least that page unless newer data
+  // was watched there meanwhile. Without a callback, a touched page is unwatched (logged). Host
+  // code that reads or writes guest memory through the physical view calls ProvidePhysicalMemory
+  // first. Used by an observer that renders for the guest (a resolve's bytes copied back from
+  // the GPU once they are made, yet seen at the guest's first touch).
+  typedef void (*PhysicalMemoryReadWatchCallback)(void* context, uint32_t physical_address,
+                                                  uint32_t length);
+  void SetPhysicalMemoryReadWatchCallback(PhysicalMemoryReadWatchCallback callback,
+                                          void* context);
+  // Watches (or unwatches) [physical_address, +length), snapped to system pages. Any thread; takes
+  // the global critical region.
+  void WatchPhysicalMemoryReads(uint32_t physical_address, uint32_t length, bool watch);
+  // Whether any page of the range is read-watched.
+  bool PhysicalMemoryReadWatched(uint32_t physical_address, uint32_t length) const;
+  // Before host code reads or writes [physical_address, +length) through the physical view: the
+  // callback for the range if any page of it is read-watched (no cost when no page is).
+  void ProvidePhysicalMemory(uint32_t physical_address, uint32_t length) {
+    if (read_watched_pages_.load(std::memory_order_acquire) && length) {
+      ProvidePhysicalMemorySlow(physical_address, length);
+    }
+  }
+
   // Allocates virtual memory from the 'system' heap.
   // System memory is kept separate from game memory but is still accessible
   // using normal guest virtual addresses. Kernel structures and other internal
@@ -624,6 +666,16 @@ class Memory {
   rex::thread::global_critical_region global_critical_region_;
   std::vector<std::pair<PhysicalMemoryInvalidationCallback, void*>*>
       physical_memory_invalidation_callbacks_;
+
+  // Read watches: a bit per 4 KB physical page (written under the global critical region), how
+  // many pages have it, and the callback.
+  void ProvidePhysicalMemorySlow(uint32_t physical_address, uint32_t length);
+  static constexpr uint32_t kReadWatchPageShift = 12;
+  static constexpr uint32_t kReadWatchWords = (0x20000000u >> kReadWatchPageShift) / 64;
+  std::unique_ptr<std::atomic<uint64_t>[]> read_watched_;
+  std::atomic<uint32_t> read_watched_pages_{0};
+  PhysicalMemoryReadWatchCallback read_watch_callback_ = nullptr;
+  void* read_watch_context_ = nullptr;
 };
 
 }  // namespace rex::memory

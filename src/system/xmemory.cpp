@@ -222,6 +222,12 @@ bool Memory::Initialize() {
                           rex::memory::AllocationType::kCommit,
                           rex::memory::PageAccess::kReadWrite);
 
+  // Read watches: none yet.
+  read_watched_ = std::make_unique<std::atomic<uint64_t>[]>(kReadWatchWords);
+  for (uint32_t i = 0; i < kReadWatchWords; ++i) {
+    read_watched_[i].store(0, std::memory_order_relaxed);
+  }
+
   // Install MMIO handler for physical address translation and MMIO ranges
   mmio_handler_ = runtime::MMIOHandler::Install(
       virtual_membase_, physical_membase_, physical_membase_ + 0x1FFFFFFF, HostToGuestVirtualThunk,
@@ -556,6 +562,17 @@ bool Memory::AccessViolationCallback(std::unique_lock<std::recursive_mutex> glob
   // Will be rounded to physical page boundaries internally, so just pass 1 as
   // the length - guranteed not to cross page boundaries also.
   auto physical_heap = static_cast<PhysicalHeap*>(heap);
+  // A read-watched page: its data is provided (the callback may wait for it: the lock is released
+  // first), then the access is made again.
+  if (read_watched_pages_.load(std::memory_order_acquire)) {
+    const uint32_t page = physical_heap->GetPhysicalAddress(virtual_address) &
+                          ~((uint32_t(1) << kReadWatchPageShift) - 1);
+    if (PhysicalMemoryReadWatched(page, 1)) {
+      global_lock_locked_once.unlock();
+      ProvidePhysicalMemorySlow(page, uint32_t(1) << kReadWatchPageShift);
+      return true;
+    }
+  }
   if (physical_heap->TriggerCallbacks(std::move(global_lock_locked_once), virtual_address, 1,
                                       is_write, false)) {
     return true;
@@ -654,6 +671,100 @@ bool Memory::TriggerPhysicalMemoryCallbacks(
                                            length, is_write, unwatch_exact_range, unprotect);
   }
   return false;
+}
+
+void Memory::SetPhysicalMemoryReadWatchCallback(PhysicalMemoryReadWatchCallback callback,
+                                                void* context) {
+  auto lock = global_critical_region_.Acquire();
+  read_watch_callback_ = callback;
+  read_watch_context_ = context;
+}
+
+void Memory::WatchPhysicalMemoryReads(uint32_t physical_address, uint32_t length, bool watch) {
+  physical_address &= 0x1FFFFFFF;
+  length = std::min(length, 0x20000000u - physical_address);
+  if (!length || !read_watched_) {
+    return;
+  }
+  auto lock = global_critical_region_.Acquire();
+  const uint32_t first = physical_address >> kReadWatchPageShift;
+  const uint32_t last = (physical_address + length - 1) >> kReadWatchPageShift;
+  uint32_t changed = 0;
+  for (uint32_t page = first; page <= last; ++page) {
+    std::atomic<uint64_t>& word = read_watched_[page >> 6];
+    const uint64_t bit = uint64_t(1) << (page & 63);
+    const uint64_t old = word.load(std::memory_order_relaxed);
+    if (bool(old & bit) == watch) {
+      continue;
+    }
+    word.store(watch ? old | bit : old & ~bit, std::memory_order_release);
+    ++changed;
+  }
+  // Counted before the pages become inaccessible, and after they are accessible again: a fault
+  // on a watched page always finds the count above zero.
+  if (watch) {
+    read_watched_pages_.fetch_add(changed, std::memory_order_acq_rel);
+  }
+  heaps_.vA0000000.WatchReads(physical_address, length, watch);
+  heaps_.vC0000000.WatchReads(physical_address, length, watch);
+  heaps_.vE0000000.WatchReads(physical_address, length, watch);
+  if (!watch) {
+    read_watched_pages_.fetch_sub(changed, std::memory_order_acq_rel);
+  }
+}
+
+bool Memory::PhysicalMemoryReadWatched(uint32_t physical_address, uint32_t length) const {
+  physical_address &= 0x1FFFFFFF;
+  length = std::min(length, 0x20000000u - physical_address);
+  if (!length || !read_watched_ || !read_watched_pages_.load(std::memory_order_acquire)) {
+    return false;
+  }
+  const uint32_t first = physical_address >> kReadWatchPageShift;
+  const uint32_t last = (physical_address + length - 1) >> kReadWatchPageShift;
+  for (uint32_t word = first >> 6; word <= last >> 6; ++word) {
+    uint64_t bits = read_watched_[word].load(std::memory_order_acquire);
+    if (word == first >> 6) {
+      bits &= ~((uint64_t(1) << (first & 63)) - 1);
+    }
+    if (word == last >> 6 && (last & 63) != 63) {
+      bits &= (uint64_t(1) << ((last & 63) + 1)) - 1;
+    }
+    if (bits) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void Memory::ProvidePhysicalMemorySlow(uint32_t physical_address, uint32_t length) {
+  if (!PhysicalMemoryReadWatched(physical_address, length)) {
+    return;
+  }
+  physical_address &= 0x1FFFFFFF;
+  length = std::min(length, 0x20000000u - physical_address);
+  const uint32_t page_size = uint32_t(1) << kReadWatchPageShift;
+  const uint32_t first = physical_address & ~(page_size - 1);
+  const uint32_t end =
+      uint32_t(std::min<uint64_t>(rex::round_up(uint64_t(physical_address) + length, page_size),
+                                  0x20000000u));
+  // The callback runs without the global critical region taken here (it may wait for the data;
+  // it takes the lock itself while it changes watches). It unwatches what it provided; what is
+  // watched afterwards is newer data's (watched meanwhile), whose access waits for that in turn.
+  if (read_watch_callback_) {
+    read_watch_callback_(read_watch_context_, first, end - first);
+    return;
+  }
+  // No callback (none set, or taken away): nothing provides the data - unwatched, or the access
+  // would fault forever.
+  auto lock = global_critical_region_.Acquire();
+  if (PhysicalMemoryReadWatched(first, end - first)) {
+    static std::atomic<uint32_t> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+      REXSYS_ERROR("Read watch of physical {:08X}+{:X} without a callback; unwatched", first,
+                   end - first);
+    }
+    WatchPhysicalMemoryReads(first, end - first, false);
+  }
 }
 
 void* Memory::RegisterPhysicalMemoryInvalidationCallback(
@@ -985,6 +1096,10 @@ bool BaseHeap::SyncHostPageAccess(uint32_t start_page_number, uint32_t end_page_
     // is safe; restoring write access loses invalidations, which is not.
     if (access == rex::memory::PageAccess::kReadWrite && IsHostPageWriteWatched(host_page_number)) {
       access = rex::memory::PageAccess::kReadOnly;
+    }
+    // A read-watched page stays inaccessible until its data is provided.
+    if (access != rex::memory::PageAccess::kNoAccess && IsHostPageReadWatched(host_page_number)) {
+      access = rex::memory::PageAccess::kNoAccess;
     }
     return access;
   };
@@ -2009,6 +2124,9 @@ bool PhysicalHeap::AllocSystemHeap(uint32_t size, uint32_t alignment, uint32_t a
 }
 
 bool PhysicalHeap::Decommit(uint32_t address, uint32_t size) {
+  // Data still to be provided there goes in first (as it would have been before the decommit;
+  // waited for without the lock).
+  memory_->ProvidePhysicalMemory(GetPhysicalAddress(address), size);
   auto global_lock = global_critical_region_.Acquire();
 
   uint32_t parent_address = GetPhysicalAddress(address);
@@ -2024,6 +2142,11 @@ bool PhysicalHeap::Decommit(uint32_t address, uint32_t size) {
 }
 
 bool PhysicalHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
+  // Data still to be provided there goes in first (as it would have been before the release;
+  // waited for without the lock).
+  if (uint32_t provide_size; QuerySize(base_address, &provide_size)) {
+    memory_->ProvidePhysicalMemory(GetPhysicalAddress(base_address), provide_size);
+  }
   auto global_lock = global_critical_region_.Acquire();
 
   uint32_t parent_base_address = GetPhysicalAddress(base_address);
@@ -2050,6 +2173,9 @@ bool PhysicalHeap::Release(uint32_t base_address, uint32_t* out_region_size) {
 
 bool PhysicalHeap::Protect(uint32_t address, uint32_t size, uint32_t protect,
                            uint32_t* old_protect) {
+  // Data still to be provided there goes in first: the new protection replaces the host's
+  // (waited for without the lock).
+  memory_->ProvidePhysicalMemory(GetPhysicalAddress(address), size);
   auto global_lock = global_critical_region_.Acquire();
 
   // Only invalidate if making writable again, for simplicity - not when simply
@@ -2149,10 +2275,9 @@ void PhysicalHeap::EnableAccessCallbacks(uint32_t physical_address, uint32_t len
       if (enable_invalidation_notifications) {
         if (current_page_access != rex::memory::PageAccess::kReadOnly &&
             (page_flags_block.notify_on_invalidation & page_flags_bit) == 0) {
-          // TODO(Triang3l): Check if data providers are already enabled.
-          // If data providers are already enabled for the page, it has even
-          // stricter protection.
-          protect_system_page = true;
+          // A read-watched page is inaccessible already: only the flag (it becomes read-only
+          // when the read watch ends).
+          protect_system_page = (page_flags_block.read_watch & page_flags_bit) == 0;
           page_flags_block.notify_on_invalidation |= page_flags_bit;
         }
       }
@@ -2287,9 +2412,11 @@ bool PhysicalHeap::TriggerCallbacks(std::unique_lock<std::recursive_mutex> globa
     uint8_t* protect_base = membase_ + heap_base_;
     uint32_t unprotect_system_page_first = UINT32_MAX;
     for (uint32_t i = system_page_first; i <= system_page_last; ++i) {
-      // Check if need to allow writing to this page.
+      // Check if need to allow writing to this page (not while it is read-watched: it stays
+      // inaccessible, and gets the guest's access when the read watch ends).
       bool unprotect_page =
-          (system_page_flags_[i >> 6].notify_on_invalidation & (uint64_t(1) << (i & 63))) != 0;
+          (system_page_flags_[i >> 6].notify_on_invalidation & (uint64_t(1) << (i & 63))) != 0 &&
+          (system_page_flags_[i >> 6].read_watch & (uint64_t(1) << (i & 63))) == 0;
       if (unprotect_page) {
         uint32_t guest_page_number =
             rex::sat_sub(i * system_page_size_, host_address_offset()) >> page_size_shift_;
@@ -2349,6 +2476,97 @@ bool PhysicalHeap::IsHostPageWriteWatched(uint32_t host_page_number) const {
   }
   return (system_page_flags_[host_page_number >> 6].notify_on_invalidation &
           (uint64_t(1) << (host_page_number & 63))) != 0;
+}
+
+bool PhysicalHeap::IsHostPageReadWatched(uint32_t host_page_number) const {
+  if (host_page_number >= system_page_count_) {
+    return false;
+  }
+  return (system_page_flags_[host_page_number >> 6].read_watch &
+          (uint64_t(1) << (host_page_number & 63))) != 0;
+}
+
+rex::memory::PageAccess PhysicalHeap::UnwatchedHostPageAccess(uint32_t host_page_number) const {
+  const uint32_t guest_page_number =
+      rex::sat_sub(host_page_number * system_page_size_, host_address_offset()) >> page_size_shift_;
+  if (guest_page_number >= page_table_.size()) {
+    return rex::memory::PageAccess::kNoAccess;
+  }
+  const PageEntry& entry = page_table_[guest_page_number];
+  rex::memory::PageAccess access;
+  if (!(entry.state & memory::kMemoryAllocationCommit)) {
+    // As SyncHostPageAccess: physical aliases stay accessible unless protect_on_release.
+    access = REXCVAR_GET(protect_on_release) ? rex::memory::PageAccess::kNoAccess
+                                             : rex::memory::PageAccess::kReadWrite;
+  } else {
+    access = ToPageAccess(entry.current_protect);
+  }
+  if (access == rex::memory::PageAccess::kReadWrite && IsHostPageWriteWatched(host_page_number)) {
+    access = rex::memory::PageAccess::kReadOnly;
+  }
+  return access;
+}
+
+void PhysicalHeap::WatchReads(uint32_t physical_address, uint32_t length, bool watch) {
+  // The range in this heap's host pages, as EnableAccessCallbacks finds it.
+  uint32_t physical_address_offset = GetPhysicalAddress(heap_base_);
+  if (physical_address < physical_address_offset) {
+    if (physical_address_offset - physical_address >= length) {
+      return;
+    }
+    length -= physical_address_offset - physical_address;
+    physical_address = physical_address_offset;
+  }
+  uint32_t heap_relative_address = physical_address - physical_address_offset;
+  if (heap_relative_address >= heap_size_) {
+    return;
+  }
+  length = std::min(length, heap_size_ - heap_relative_address);
+  if (length == 0) {
+    return;
+  }
+  uint32_t system_page_first = (heap_relative_address + host_address_offset()) / system_page_size_;
+  uint32_t system_page_last =
+      (heap_relative_address + length - 1 + host_address_offset()) / system_page_size_;
+  system_page_last = std::min(system_page_last, system_page_count_ - 1);
+
+  // Watching: inaccessible (pages without access stay so, watched all the same); unwatching: the
+  // access the page has without the watch. Neighbouring pages that get the same access in one
+  // call.
+  uint8_t* protect_base = membase_ + heap_base_;
+  uint32_t run_first = UINT32_MAX;
+  rex::memory::PageAccess run_access = rex::memory::PageAccess::kNoAccess;
+  auto flush = [&](uint32_t end) {
+    if (run_first != UINT32_MAX) {
+      rex::memory::Protect(protect_base + size_t(run_first) * system_page_size_,
+                           size_t(end - run_first) * system_page_size_, run_access);
+      run_first = UINT32_MAX;
+    }
+  };
+  for (uint32_t i = system_page_first; i <= system_page_last; ++i) {
+    SystemPageFlagsBlock& block = system_page_flags_[i >> 6];
+    const uint64_t bit = uint64_t(1) << (i & 63);
+    bool apply = false;
+    rex::memory::PageAccess access = rex::memory::PageAccess::kNoAccess;
+    if (watch) {
+      if (!(block.read_watch & bit)) {
+        apply = UnwatchedHostPageAccess(i) != rex::memory::PageAccess::kNoAccess;
+        block.read_watch |= bit;
+      }
+    } else if (block.read_watch & bit) {
+      block.read_watch &= ~bit;
+      access = UnwatchedHostPageAccess(i);
+      apply = true;
+    }
+    if (!apply || (run_first != UINT32_MAX && access != run_access)) {
+      flush(i);
+    }
+    if (apply && run_first == UINT32_MAX) {
+      run_first = i;
+      run_access = access;
+    }
+  }
+  flush(system_page_last + 1);
 }
 
 uint32_t PhysicalHeap::GetPhysicalAddress(uint32_t address) const {

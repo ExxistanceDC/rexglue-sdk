@@ -271,6 +271,7 @@ void CommandProcessor::WorkerThreadMain() {
     // TODO(benvanik): use reader->Read_update_freq_ and only issue after moving
     //     that many indices.
     if (read_ptr_writeback_ptr_) {
+      memory_->ProvidePhysicalMemory(read_ptr_writeback_ptr_, 4);
       memory::store_and_swap<uint32_t>(memory_->TranslatePhysical(read_ptr_writeback_ptr_),
                                        read_ptr_index_);
     }
@@ -402,6 +403,7 @@ void CommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
       // Enabled - write to address.
       uint32_t scratch_addr = regs.values[XE_GPU_REG_SCRATCH_ADDR];
       uint32_t mem_addr = scratch_addr + (scratch_reg * 4);
+      memory_->ProvidePhysicalMemory(mem_addr, 4);
       memory::store_and_swap<uint32_t>(memory_->TranslatePhysical(mem_addr), value);
     }
   } else {
@@ -692,6 +694,7 @@ bool CommandProcessor::ObserverClaimsOcclusionQuery() {
   // Set by D3D as BE but struct ABI is LE.
   const uint32_t kQueryFinished = rex::byte_swap(0xFFFFFEED);
   const uint32_t address = register_file_->values[XE_GPU_REG_RB_SAMPLE_COUNT_ADDR];
+  memory_->ProvidePhysicalMemory(address, sizeof(xenos::xe_gpu_depth_sample_counts));
   auto* counts = memory_->TranslatePhysical<xenos::xe_gpu_depth_sample_counts*>(address);
   if (!counts) return false;
   const bool end = counts->ZPass_A == kQueryFinished || counts->ZPass_B == kQueryFinished ||
@@ -815,6 +818,7 @@ void CommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t count) {
   SCOPE_profile_cpu_f("gpu");
 
   // Execute commands!
+  memory_->ProvidePhysicalMemory(ptr, count * sizeof(uint32_t));
   memory::RingBuffer reader(memory_->TranslatePhysical(ptr), count * sizeof(uint32_t));
   reader.set_write_offset(count * sizeof(uint32_t));
   const uint32_t depth = ++indirect_depth_;
@@ -892,6 +896,7 @@ void CommandProcessor::ReportPacketStats() {
 
 void CommandProcessor::ExecutePacket(uint32_t ptr, uint32_t count) {
   // Execute commands!
+  memory_->ProvidePhysicalMemory(ptr, count * sizeof(uint32_t));
   memory::RingBuffer reader(memory_->TranslatePhysical(ptr), count * sizeof(uint32_t));
   reader.set_write_offset(count * sizeof(uint32_t));
   do {
@@ -1314,6 +1319,7 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(memory::RingBuffer* reade
   do {
     uint32_t value = 0;
     if (is_memory) {
+      memory_->ProvidePhysicalMemory(poll_reg_addr & ~uint32_t(0x3), 4);
       value =
           *reinterpret_cast<uint32_t*>(memory_->TranslatePhysical(poll_reg_addr & ~uint32_t(0x3)));
       value = xenos::GpuSwap(value, static_cast<xenos::Endian>(poll_reg_addr & 0x3));
@@ -1450,6 +1456,7 @@ bool CommandProcessor::ExecutePacketType3_REG_TO_MEM(memory::RingBuffer* reader,
   auto endianness = static_cast<xenos::Endian>(mem_addr & 0x3);
   mem_addr &= ~0x3;
   reg_val = GpuSwap(reg_val, endianness);
+  memory_->ProvidePhysicalMemory(mem_addr, 4);
   memory::store(memory_->TranslatePhysical(mem_addr), reg_val);
 
   return true;
@@ -1464,6 +1471,7 @@ bool CommandProcessor::ExecutePacketType3_MEM_WRITE(memory::RingBuffer* reader, 
     auto endianness = static_cast<xenos::Endian>(write_addr & 0x3);
     auto addr = write_addr & ~0x3;
     write_data = GpuSwap(write_data, endianness);
+    memory_->ProvidePhysicalMemory(addr, 4);
     memory::store(memory_->TranslatePhysical(addr), write_data);
     write_addr += 4;
   }
@@ -1485,6 +1493,7 @@ bool CommandProcessor::ExecutePacketType3_COND_WRITE(memory::RingBuffer* reader,
     // Memory.
     auto endianness = static_cast<xenos::Endian>(poll_reg_addr & 0x3);
     poll_reg_addr &= ~0x3;
+    memory_->ProvidePhysicalMemory(poll_reg_addr, 4);
     value = memory::load<uint32_t>(memory_->TranslatePhysical(poll_reg_addr));
     value = GpuSwap(value, endianness);
   } else {
@@ -1525,6 +1534,7 @@ bool CommandProcessor::ExecutePacketType3_COND_WRITE(memory::RingBuffer* reader,
       auto endianness = static_cast<xenos::Endian>(write_reg_addr & 0x3);
       write_reg_addr &= ~0x3;
       write_data = GpuSwap(write_data, endianness);
+      memory_->ProvidePhysicalMemory(write_reg_addr, 4);
       memory::store(memory_->TranslatePhysical(write_reg_addr), write_data);
     } else {
       // Register.
@@ -1570,6 +1580,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_SHD(memory::RingBuffer* re
   auto endianness = static_cast<xenos::Endian>(address & 0x3);
   address &= ~0x3;
   data_value = GpuSwap(data_value, endianness);
+  memory_->ProvidePhysicalMemory(address, 4);
   memory::store(memory_->TranslatePhysical(address), data_value);
   return true;
 }
@@ -1597,6 +1608,7 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_EXT(memory::RingBuffer* re
       1,                                         // max z
   };
   assert_true(endianness == xenos::Endian::k8in16);
+  memory_->ProvidePhysicalMemory(address, sizeof(extents));
   memory::copy_and_swap_16_unaligned(memory_->TranslatePhysical(address), extents,
                                      rex::countof(extents));
   return true;
@@ -1617,6 +1629,8 @@ bool CommandProcessor::ExecutePacketType3_EVENT_WRITE_ZPD(memory::RingBuffer* re
   // As a workaround report some fixed amount of passed samples.
   auto fake_sample_count = REXCVAR_GET(query_occlusion_fake_sample_count);
   if (fake_sample_count >= 0) {
+    memory_->ProvidePhysicalMemory(register_file_->values[XE_GPU_REG_RB_SAMPLE_COUNT_ADDR],
+                                   sizeof(xe_gpu_depth_sample_counts));
     auto* pSampleCounts = memory_->TranslatePhysical<xe_gpu_depth_sample_counts*>(
         register_file_->values[XE_GPU_REG_RB_SAMPLE_COUNT_ADDR]);
     if (!pSampleCounts) {
@@ -1870,6 +1884,7 @@ bool CommandProcessor::ExecutePacketType3_LOAD_ALU_CONSTANT(memory::RingBuffer* 
   uint32_t size_dwords = reader->ReadAndSwap<uint32_t>();
   size_dwords &= 0xFFF;
   uint32_t type = (offset_type >> 16) & 0xFF;
+  memory_->ProvidePhysicalMemory(address, size_dwords * sizeof(uint32_t));
   uint32_t* xlat_address = memory_->TranslatePhysical<uint32_t*>(address);
   switch (type) {
     case 0:  // ALU
@@ -1915,6 +1930,7 @@ bool CommandProcessor::ExecutePacketType3_IM_LOAD(memory::RingBuffer* reader, ui
   uint32_t size_dwords = start_size & 0xFFFF;  // dwords
   assert_true(start == 0);
 
+  memory_->ProvidePhysicalMemory(addr, size_dwords * sizeof(uint32_t));
   auto shader =
       LoadShader(shader_type, addr, memory_->TranslatePhysical<uint32_t*>(addr), size_dwords);
   switch (shader_type) {
