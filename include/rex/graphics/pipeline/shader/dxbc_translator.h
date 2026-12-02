@@ -210,7 +210,7 @@ class DxbcShaderTranslator : public ShaderTranslator {
     // enable word (as bits: 1 = apply it, 2 = keep the NDC depth from [5].w on), [4].yzw the
     // vertex eye shift, [5].xyz the pixel eye shift (set_eye_lanes); rows 6-9 the motion matrix
     // and [10].zw the motion vector scale (motion vector variants); [10].xy the jitter; [11] the
-    // shifts of set_shift_lanes.
+    // shifts of set_shift_lanes; [12]-[17] the deltas of set_delta_lanes.
     kClipCorrection,
   };
 
@@ -264,8 +264,26 @@ class DxbcShaderTranslator : public ShaderTranslator {
   };
   void set_shift_lanes(const ShiftLanes& vertex) { shift_lanes_vertex_ = vertex; }
 
+  // Delta lanes (with set_clip_correction): up to kDeltaLaneCount more lanes (register, component)
+  // of vertex and domain shaders' float constants that a redrawn frame changes per draw - e.g. an
+  // object's World and normal rows when it is drawn turned (a rolling wheel), so that its shading
+  // turns with it: absolutely addressed reads of lane i get kClipCorrection dword 48 + i ([12]-[17])
+  // added. The host sets zeros for the original frame. A register of UINT32_MAX: no lane.
+  static constexpr uint32_t kDeltaLaneCount = 24;
+  struct DeltaLanes {
+    uint32_t constant[kDeltaLaneCount];
+    uint32_t component[kDeltaLaneCount];
+    DeltaLanes() {
+      for (uint32_t i = 0; i < kDeltaLaneCount; ++i) {
+        constant[i] = UINT32_MAX;
+        component[i] = 0;
+      }
+    }
+  };
+  void set_delta_lanes(const DeltaLanes& vertex) { delta_lanes_vertex_ = vertex; }
+
   // The size of kClipCorrection in float4 rows.
-  static constexpr uint32_t kClipCorrectionRows = 12;
+  static constexpr uint32_t kClipCorrectionRows = 18;
 
   // Some are referenced in xenos_draw.hlsli - check it too when updating!
   enum : uint32_t {
@@ -1085,6 +1103,7 @@ class DxbcShaderTranslator : public ShaderTranslator {
   uint32_t motion_vector_target_ = 1;
   EyeLanes eye_lanes_vertex_, eye_lanes_pixel_;
   ShiftLanes shift_lanes_vertex_;
+  DeltaLanes delta_lanes_vertex_;
 
   struct SystemConstantRdef {
     const char* name;

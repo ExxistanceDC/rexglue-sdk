@@ -1445,7 +1445,7 @@ dxbc::Src DxbcShaderTranslator::LoadOperand(const InstructionOperand& operand,
       src = dxbc::Src::CB(cbuffer_index_float_constants_,
                           uint32_t(CbufferRegister::kFloatConstants), index);
       // The eye shift (set_eye_lanes) added to the eye position's lanes of this register, and the
-      // shifts of set_shift_lanes to theirs.
+      // shifts of set_shift_lanes and the deltas of set_delta_lanes to theirs.
       if (clip_correction_ &&
           operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute) {
         uint32_t temp = UINT32_MAX;
@@ -1476,6 +1476,10 @@ dxbc::Src DxbcShaderTranslator::LoadOperand(const InstructionOperand& operand,
         for (uint32_t i = 0; i < 4 && !is_pixel_shader(); ++i) {
           if (shift_lanes_vertex_.constant[i] != operand.storage_index) continue;
           add_lane(shift_lanes_vertex_.component[i], 11 * 4 + i);  // [11].xyzw
+        }
+        for (uint32_t i = 0; i < kDeltaLaneCount && !is_pixel_shader(); ++i) {
+          if (delta_lanes_vertex_.constant[i] != operand.storage_index) continue;
+          add_lane(delta_lanes_vertex_.component[i], 12 * 4 + i);  // [12]-[17]
         }
       }
     } break;
