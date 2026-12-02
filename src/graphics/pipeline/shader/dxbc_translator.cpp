@@ -123,6 +123,7 @@ void DxbcShaderTranslator::Reset() {
   cbuffer_index_bool_loop_constants_ = kBindingIndexUnallocated;
   cbuffer_index_fetch_constants_ = kBindingIndexUnallocated;
   cbuffer_index_descriptor_indices_ = kBindingIndexUnallocated;
+  cbuffer_index_clip_correction_ = kBindingIndexUnallocated;
 
   system_constants_used_ = 0;
 
@@ -962,6 +963,24 @@ void DxbcShaderTranslator::CompleteVertexOrDomainShader() {
                                 offsetof(SystemConstants, user_clip_planes) + sizeof(float) * 4 * i,
                                 dxbc::Src::kXYZW));
     ++ucp_clip_cull_distance_next_component_ref;
+  }
+
+  // Clip correction (set_clip_correction): position = matrix * position when enabled.
+  if (clip_correction_) {
+    if (cbuffer_index_clip_correction_ == kBindingIndexUnallocated) {
+      cbuffer_index_clip_correction_ = cbuffer_count_++;
+    }
+    auto correction = [this](uint32_t row, uint32_t swizzle) {
+      return dxbc::Src::CB(cbuffer_index_clip_correction_,
+                           uint32_t(CbufferRegister::kClipCorrection), row, swizzle);
+    };
+    a_.OpIf(true, correction(4, dxbc::Src::kXXXX));
+    for (uint32_t i = 0; i < 4; ++i) {
+      a_.OpDP4(dxbc::Dest::R(temp, UINT32_C(1) << i), dxbc::Src::R(system_temp_position_),
+               correction(i, dxbc::Src::kXYZW));
+    }
+    a_.OpMov(dxbc::Dest::R(system_temp_position_), dxbc::Src::R(temp));
+    a_.OpEndIf();
   }
 
   // Apply scale for guest to host viewport and clip space conversion. Also, if
@@ -1913,6 +1932,9 @@ const DxbcShaderTranslator::ShaderRdefType
         // kFloat4Array6
         {nullptr, dxbc::RdefVariableClass::kVector, dxbc::RdefVariableType::kFloat, 1, 4, 6,
          ShaderRdefTypeIndex::kFloat4},
+        // kFloat4Array5
+        {nullptr, dxbc::RdefVariableClass::kVector, dxbc::RdefVariableType::kFloat, 1, 4, 5,
+         ShaderRdefTypeIndex::kFloat4},
         // kFloat4ConstantArray - float constants - size written dynamically.
         {nullptr, dxbc::RdefVariableClass::kVector, dxbc::RdefVariableType::kFloat, 1, 4, 0,
          ShaderRdefTypeIndex::kFloat4},
@@ -2081,6 +2103,10 @@ void DxbcShaderTranslator::WriteResourceDefinition() {
   if (cbuffer_index_descriptor_indices_ != kBindingIndexUnallocated) {
     name_ptr += dxbc::AppendAlignedString(shader_object_, "xe_descriptor_indices");
   }
+  uint32_t constant_name_ptr_clip_correction = name_ptr;
+  if (cbuffer_index_clip_correction_ != kBindingIndexUnallocated) {
+    name_ptr += dxbc::AppendAlignedString(shader_object_, "xe_clip_correction");
+  }
 
   // System constants.
   uint32_t constant_position_dwords_system = uint32_t(shader_object_.size());
@@ -2192,6 +2218,22 @@ void DxbcShaderTranslator::WriteResourceDefinition() {
     constant_descriptor_indices.start_sampler = UINT32_MAX;
   }
 
+  // Clip correction.
+  uint32_t constant_position_dwords_clip_correction = uint32_t(shader_object_.size());
+  if (cbuffer_index_clip_correction_ != kBindingIndexUnallocated) {
+    shader_object_.resize(constant_position_dwords_clip_correction +
+                          sizeof(dxbc::RdefVariable) / sizeof(uint32_t));
+    auto& constant_clip_correction = *reinterpret_cast<dxbc::RdefVariable*>(
+        shader_object_.data() + constant_position_dwords_clip_correction);
+    constant_clip_correction.name_ptr = constant_name_ptr_clip_correction;
+    constant_clip_correction.size_bytes = sizeof(float) * 4 * 5;
+    constant_clip_correction.flags = dxbc::kRdefVariableFlagUsed;
+    constant_clip_correction.type_ptr =
+        types_ptr + sizeof(dxbc::RdefType) * uint32_t(ShaderRdefTypeIndex::kFloat4Array5);
+    constant_clip_correction.start_texture = UINT32_MAX;
+    constant_clip_correction.start_sampler = UINT32_MAX;
+  }
+
   // ***************************************************************************
   // Constant buffers
   // ***************************************************************************
@@ -2217,6 +2259,10 @@ void DxbcShaderTranslator::WriteResourceDefinition() {
   uint32_t cbuffer_name_ptr_descriptor_indices = name_ptr;
   if (cbuffer_index_descriptor_indices_ != kBindingIndexUnallocated) {
     name_ptr += dxbc::AppendAlignedString(shader_object_, "xe_descriptor_indices_cbuffer");
+  }
+  uint32_t cbuffer_name_ptr_clip_correction = name_ptr;
+  if (cbuffer_index_clip_correction_ != kBindingIndexUnallocated) {
+    name_ptr += dxbc::AppendAlignedString(shader_object_, "xe_clip_correction_cbuffer");
   }
 
   // All the constant buffers, sorted by their binding index.
@@ -2263,6 +2309,12 @@ void DxbcShaderTranslator::WriteResourceDefinition() {
             (constant_position_dwords_descriptor_indices - blob_position_dwords) * sizeof(uint32_t);
         cbuffer.size_vector_aligned_bytes =
             sizeof(uint32_t) * rex::align(GetBindlessResourceCount(), uint32_t(4));
+      } else if (i == cbuffer_index_clip_correction_) {
+        cbuffer.name_ptr = cbuffer_name_ptr_clip_correction;
+        cbuffer.variable_count = 1;
+        cbuffer.variables_ptr =
+            (constant_position_dwords_clip_correction - blob_position_dwords) * sizeof(uint32_t);
+        cbuffer.size_vector_aligned_bytes = sizeof(float) * 4 * 5;
       } else {
         assert_unhandled_case(i);
       }
@@ -2479,6 +2531,9 @@ void DxbcShaderTranslator::WriteResourceDefinition() {
       } else if (i == cbuffer_index_descriptor_indices_) {
         cbuffer.name_ptr = cbuffer_name_ptr_descriptor_indices;
         cbuffer.bind_point = uint32_t(CbufferRegister::kDescriptorIndices);
+      } else if (i == cbuffer_index_clip_correction_) {
+        cbuffer.name_ptr = cbuffer_name_ptr_clip_correction;
+        cbuffer.bind_point = uint32_t(CbufferRegister::kClipCorrection);
       } else {
         assert_unhandled_case(i);
       }
@@ -3157,6 +3212,12 @@ void DxbcShaderTranslator::WriteShaderCode() {
                                           uint32_t(CbufferRegister::kBoolLoopConstants),
                                           uint32_t(CbufferRegister::kBoolLoopConstants)),
                             2 + 8);
+  }
+  if (cbuffer_index_clip_correction_ != kBindingIndexUnallocated) {
+    ao_.OpDclConstantBuffer(dxbc::Src::CB(dxbc::Src::Dcl, cbuffer_index_clip_correction_,
+                                          uint32_t(CbufferRegister::kClipCorrection),
+                                          uint32_t(CbufferRegister::kClipCorrection)),
+                            5);
   }
 
   // Samplers.

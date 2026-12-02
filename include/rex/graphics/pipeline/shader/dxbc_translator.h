@@ -198,7 +198,17 @@ class DxbcShaderTranslator : public ShaderTranslator {
     kBoolLoopConstants,
     kFetchConstants,
     kDescriptorIndices,
+    // Only with set_clip_correction: float4 [5] - rows 0-3 a matrix, [4].x nonzero to apply it.
+    kClipCorrection,
   };
+
+  // Clip correction (frame interpolation, a native renderer redrawing a frame with its objects and
+  // camera moved): vertex and domain shaders multiply their guest clip-space position (after W,
+  // XY/W and Z/W are undone, and after user clip planes, before the NDC scale and offset) by the
+  // matrix in kClipCorrection when its enable word is nonzero. The host binds kClipCorrection to
+  // every draw (e.g. as root constants), the enable word 0 for the original frame. Off by default
+  // (shaders then declare no such constant buffer).
+  void set_clip_correction(bool enable) { clip_correction_ = enable; }
 
   // Some are referenced in xenos_draw.hlsli - check it too when updating!
   enum : uint32_t {
@@ -962,6 +972,8 @@ class DxbcShaderTranslator : public ShaderTranslator {
     kFloat4Array4,
     // User clip planes.
     kFloat4Array6,
+    // Clip correction.
+    kFloat4Array5,
     // Float constants - size written dynamically.
     kFloat4ConstantArray,
     // Bool constants, texture signedness, front/back stencil, render target
@@ -1000,6 +1012,8 @@ class DxbcShaderTranslator : public ShaderTranslator {
   uint32_t cbuffer_index_bool_loop_constants_;
   uint32_t cbuffer_index_fetch_constants_;
   uint32_t cbuffer_index_descriptor_indices_;
+  uint32_t cbuffer_index_clip_correction_;
+  bool clip_correction_ = false;
 
   struct SystemConstantRdef {
     const char* name;
