@@ -24,6 +24,7 @@
 #include <rex/graphics/pipeline/shader/dxbc_translator.h>
 #include <rex/math.h>
 #include <rex/string.h>
+#include <rex/test_switches.h>
 
 REXCVAR_DEFINE_BOOL(draw_resolution_scaled_texture_offsets, true, "GPU/Shader",
                     "Scale texture offsets with draw resolution");
@@ -559,10 +560,11 @@ uint32_t DxbcShaderTranslator::FindOrAddSamplerBinding(uint32_t fetch_constant,
 }
 
 bool DxbcShaderTranslator::IsTextureFetchUnsignedFirst() {
-  // FM4_DEBUG_FETCH_SIGN_BRANCHES=1 (test aid): the previous form, the unsigned sample inside an
-  // `if` of its own and every component's sign switch unguarded. Read once a process.
+  // The kFetchSignBranches test switch (rex/test_switches.h): the previous form, the unsigned
+  // sample inside an `if` of its own and every component's sign switch unguarded. Read once a
+  // process.
   static const bool unsigned_first = [] {
-    const char* value = std::getenv("FM4_DEBUG_FETCH_SIGN_BRANCHES");
+    const char* value = rex::GetTestSwitch(rex::TestSwitch::kFetchSignBranches);
     return !(value && std::atoi(value) != 0);
   }();
   return unsigned_first;

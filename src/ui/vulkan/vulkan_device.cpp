@@ -21,6 +21,7 @@
 #include <rex/logging.h>
 #include <rex/platform.h>
 #include <rex/string.h>
+#include <rex/test_switches.h>
 #include <rex/ui/vulkan/device.h>
 
 REXCVAR_DEFINE_BOOL(vulkan_require_fragment_stores_and_atomics, true, "UI/Vulkan",
@@ -250,12 +251,14 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
         // A host renderer keeping 24-bit unorm depth in a 32-bit float image (devices without
         // D24_UNORM_S8_UINT) sets its depth bias in unorm units.
         XE_UI_VULKAN_STRUCT_EXTENSION(EXT_depth_bias_control)
-        if (std::getenv("FM4_VULKAN_PIPELINE_STATS")) {
+        // Test switches (rex/test_switches.h).
+        if (rex::GetTestSwitch(rex::TestSwitch::kVulkanPipelineStats)) {
           XE_UI_VULKAN_STRUCT_EXTENSION(KHR_pipeline_executable_properties)
         }
-        // The host renderer's cylindrical wrap in its pixel shaders (its default), unless
-        // FM4_VULKAN_WRAP_PS asks for another form.
-        if (const char* wrap = std::getenv("FM4_VULKAN_WRAP_PS"); !wrap || !*wrap || std::atoi(wrap) == 1) {
+        // The host renderer's cylindrical wrap in its pixel shaders (its default), unless the
+        // kVulkanWrapPs test switch asks for another form.
+        if (const char* wrap = rex::GetTestSwitch(rex::TestSwitch::kVulkanWrapPs);
+            !wrap || !*wrap || std::atoi(wrap) == 1) {
           XE_UI_VULKAN_STRUCT_EXTENSION(KHR_fragment_shader_barycentric)
         }
       }

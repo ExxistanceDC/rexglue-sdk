@@ -72,6 +72,7 @@ endfunction()
 #   - SDL3 entry point source (windowed_app_main_sdl.cpp)
 #   - ReXApp base class source (rex_app.cpp)
 #   - Build-config define for the version stamp
+#   - REX_TEST_SWITCHES from REXGLUE_TEST_SWITCHES (default ON)
 #   - $ORIGIN RPATH on UNIX so the host finds librexruntime.so next to itself
 #   - Windows POST_BUILD copy of TARGET_RUNTIME_DLLS and the FidelityFX DLLs.
 #     Guest modules colocate with the host (see rexglue_configure_module_target),
@@ -86,6 +87,15 @@ function(rexglue_configure_target target_name)
 
     target_compile_definitions(${target_name} PRIVATE
         REXGLUE_BUILD_CONFIG="$<CONFIG>")
+
+    # The test switches (rex/test_switches.h): rex_app.cpp reads them from the environment unless
+    # the host sets REXGLUE_TEST_SWITCHES off before this call (a build for players). Off, every
+    # switch reads as unset and no switch name is in the host's binary; the runtime is the same.
+    if(NOT DEFINED REXGLUE_TEST_SWITCHES)
+        set(REXGLUE_TEST_SWITCHES ON)
+    endif()
+    target_compile_definitions(${target_name} PRIVATE
+        REX_TEST_SWITCHES=$<BOOL:${REXGLUE_TEST_SWITCHES}>)
 
     if(UNIX AND NOT APPLE)
         set_target_properties(${target_name} PROPERTIES

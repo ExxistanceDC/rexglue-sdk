@@ -22,6 +22,7 @@
 #include <disruptorplus/spin_wait_strategy.hpp>
 
 #include <rex/assert.h>
+#include <rex/test_switches.h>
 #include <rex/thread.h>
 #include <rex/thread/timer_queue.h>
 
@@ -76,8 +77,8 @@ class TimerQueue {
         // pauses, then yields with a 1 ms sleep every 20th - and restarted its spin at every return,
         // about a sixth of a core on a Steam Deck with the game's timers; a timed wait on the
         // monotonic clock wakes as early (FM4ever).
-        // FM4_DEBUG_TIMER_SPIN=1 (test aid): the spinning wait, as before.
-        static const bool spin = std::getenv("FM4_DEBUG_TIMER_SPIN") != nullptr;
+        // The kTimerSpin test switch (rex/test_switches.h): the spinning wait, as before.
+        static const bool spin = rex::GetTestSwitch(rex::TestSwitch::kTimerSpin) != nullptr;
         uint64_t generation;
         {
           std::lock_guard<std::mutex> lock(wake_mutex_);

@@ -41,6 +41,15 @@
 #include <rex/ui/keybinds.h>
 #include <rex/version.h>
 
+// The host build's test switches (rexglue_configure_target, REXGLUE_TEST_SWITCHES). Off: no reader
+// is installed, every switch reads as unset and this binary holds none of their names.
+#ifndef REX_TEST_SWITCHES
+#define REX_TEST_SWITCHES 1
+#endif
+#if REX_TEST_SWITCHES
+#include <rex/test_switch_names.h>
+#endif
+
 #include <fmt/format.h>
 #include <imgui.h>
 
@@ -54,6 +63,14 @@ REXCVAR_DEFINE_STRING(gpu_plugin, "", "GPU",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace rex {
+
+#if REX_TEST_SWITCHES
+namespace {
+// Installed while this executable's static objects are made, before the runtime starts.
+[[maybe_unused]] const bool kTestSwitchReaderInstalled =
+    (SetTestSwitchReader(&ReadTestSwitchFromEnvironment), true);
+}  // namespace
+#endif
 
 // --- ReXApp ---
 
