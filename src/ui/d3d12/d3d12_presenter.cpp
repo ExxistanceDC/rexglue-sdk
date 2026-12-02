@@ -1159,13 +1159,17 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(bool execute_ui_drawe
   // fullscreen is ever used in, the allow tearing flag must not be passed in
   // fullscreen, but DXGI fullscreen is largely unneeded with the flip
   // presentation model used in Direct3D 12).
-  // d3d12_present_vsync (default): sync interval 1 instead. Each guest frame is presented once,
-  // from the guest output thread as it arrives (no UI drawer attached), at any point of the
-  // display's scanout - without a refresh wait a fixed-refresh display in borderless fullscreen
-  // would show a tear line in every frame. (UI thread paints were vblank-aligned by the UI tick.)
-  // The flip queue (3 buffers, DXGI_PRESENT_RESTART dropping a frame still waiting) absorbs the
-  // wait: the CPU does not block on it.
-  const bool vsync = REXCVAR_GET(d3d12_present_vsync);
+  // d3d12_present_vsync (default): sync interval 1 for paints without UI. With no UI drawer each
+  // guest frame is presented once, from the guest output thread as it arrives, at any point of
+  // the display's scanout - without a refresh wait a fixed-refresh display in borderless
+  // fullscreen would show a tear line in every frame. The flip queue (3 buffers,
+  // DXGI_PRESENT_RESTART dropping a frame still waiting) absorbs the wait.
+  // Paints with UI (an overlay or the achievement toast is up; UI thread only) keep sync interval
+  // 0: the UI tick already starts them at a vblank, and they come at the refresh rate plus once
+  // per guest frame - with sync interval 1 that is more than the display takes, and the back
+  // pressure on the direct queue, which the guest's rendering shares, dropped a race from 60 to
+  // 35 fps while the achievement toast showed.
+  const bool vsync = REXCVAR_GET(d3d12_present_vsync) && !execute_ui_drawers;
   HRESULT present_result = paint_context_.swap_chain->Present(
       vsync ? 1 : 0,
       DXGI_PRESENT_RESTART | (!vsync && paint_context_.swap_chain_allows_tearing
