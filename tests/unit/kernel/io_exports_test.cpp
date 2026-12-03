@@ -35,6 +35,9 @@
 
 REX_EXTERN(__imp__NtOpenFile);
 REX_EXTERN(__imp__NtClose);
+REX_EXTERN(__imp__NtCreateIoCompletion);
+REX_EXTERN(__imp__NtSetIoCompletion);
+REX_EXTERN(__imp__NtRemoveIoCompletion);
 
 using rex::X_STATUS;
 
@@ -109,6 +112,13 @@ class Caller {
   void Store16(uint32_t address, uint16_t value) {
     const uint16_t swapped = __builtin_bswap16(value);
     std::memcpy(memory_->TranslateVirtual(address), &swapped, 2);
+  }
+  // A 64-bit value (an NT time or interval), big-endian.
+  uint32_t AllocQuad(int64_t value) {
+    const uint32_t address = Alloc(8);
+    const uint64_t swapped = __builtin_bswap64(static_cast<uint64_t>(value));
+    std::memcpy(memory_->TranslateVirtual(address), &swapped, 8);
+    return address;
   }
   uint32_t Load32(uint32_t address) {
     uint32_t value;
@@ -185,4 +195,26 @@ TEST_CASE("files: NtOpenFile as a title's DeleteFile opens refuses a folder", "[
                    {handle_ptr, kDelete, c.AllocAttributes("game:\\data.bin"), status_block,
                     kShareAll, kNonDirectoryFile | kOpenForBackupIntent}) == 0);
   CHECK(c.Kernel(__imp__NtClose, {c.Load32(handle_ptr)}) == 0);
+}
+
+TEST_CASE("io completion: set remove and timeout", "[kernel][files]") {
+  Caller c;
+  const uint32_t port_ptr = c.Alloc(4);
+  REQUIRE(c.Kernel(__imp__NtCreateIoCompletion, {port_ptr, 0, 0, 0}) == 0);
+  const uint32_t port = c.Load32(port_ptr);
+  const uint32_t key = c.Alloc(4);
+  const uint32_t context = c.Alloc(4);
+  const uint32_t status_block = c.Alloc(8);
+  CHECK(c.Kernel(__imp__NtSetIoCompletion, {port, 11, 22, 0, 33}) == 0);
+  CHECK(c.Kernel(__imp__NtRemoveIoCompletion,
+                 {port, key, context, status_block, c.AllocQuad(-500000)}) == 0);
+  CHECK(c.Load32(key) == 11);
+  CHECK(c.Load32(context) == 22);
+  CHECK(c.Load32(status_block + 4) == 33);
+  // A relative timeout is negative and waits its whole length on an empty port.
+  const auto start = std::chrono::steady_clock::now();
+  CHECK(c.Kernel(__imp__NtRemoveIoCompletion,
+                 {port, key, context, status_block, c.AllocQuad(-500000)}) == X_STATUS_TIMEOUT);
+  CHECK(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(40));
+  CHECK(c.Kernel(__imp__NtClose, {port}) == 0);
 }
