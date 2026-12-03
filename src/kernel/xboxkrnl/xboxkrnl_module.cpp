@@ -36,6 +36,8 @@
 #include <rex/system/user_module.h>
 #include <rex/system/xthread.h>
 
+#include "critical_section_spin.h"
+
 REXCVAR_DEFINE_BOOL(log_high_frequency_kernel_calls, false, "Kernel",
                     "Log kernel calls with the kHighFrequency tag");
 
@@ -61,6 +63,9 @@ bool XboxkrnlModule::SendPIXCommand(const char* cmd) {
 XboxkrnlModule::XboxkrnlModule(Runtime* emulator, KernelState* kernel_state)
     : KernelModule(kernel_state, "xe:\\xboxkrnl.exe"), timestamp_timer_(nullptr) {
   RegisterExportTable(export_resolver_);
+
+  // How long a contended critical section spins before it blocks (RtlEnterCriticalSection).
+  MeasureCriticalSectionSpinBound();
 
   // Register video variable exports (VdGlobalDevice, VdGpuClockInMHz, etc.)
   RegisterVideoExports(export_resolver_, kernel_state_);

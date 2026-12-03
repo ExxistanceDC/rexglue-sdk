@@ -13,7 +13,18 @@
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <chrono>
+#include <mutex>
 #include <string>
+
+#if defined(__x86_64__) || defined(_M_X64)
+#include <immintrin.h>
+#endif
+
+#include "critical_section_spin.h"
 
 #include <rex/chrono/chrono_steady_cast.h>
 #include <rex/kernel/xboxkrnl/private.h>
@@ -338,6 +349,156 @@ struct X_RTL_CRITICAL_SECTION {
 #pragma pack(pop)
 static_assert_size(X_RTL_CRITICAL_SECTION, 28);
 
+namespace {
+
+// The spin bound of contended critical sections (MeasureCriticalSectionSpinBound).
+std::atomic<int64_t> critical_section_spin_ns{0};
+std::once_flag critical_section_spin_once;
+
+uint64_t LowestBitOf(uint64_t mask) {
+  return mask & (~mask + 1);
+}
+
+// Half the median round trip of 2 host threads that pass control through 2 auto-reset events:
+// the cost of one block and one wake on another processor. Each thread is pinned to its own
+// processor of the measuring thread's affinity mask. 0 when that mask holds 1 processor.
+std::chrono::nanoseconds MeasureBlockAndWake() {
+  constexpr int kWarmupRoundTrips = 32;
+  constexpr int kTimedRoundTrips = 200;
+  constexpr int kRoundTrips = kWarmupRoundTrips + kTimedRoundTrips;
+  auto ping = rex::thread::Event::CreateAutoResetEvent(false);
+  auto pong = rex::thread::Event::CreateAutoResetEvent(false);
+  if (!ping || !pong) {
+    return {};
+  }
+  using clock = std::chrono::steady_clock;
+  clock::duration cost{};
+  auto measurer = rex::thread::Thread::Create({}, [&] {
+    rex::thread::Thread* self = rex::thread::Thread::GetCurrentThread();
+    const uint64_t mask = self->affinity_mask();
+    const uint64_t first = LowestBitOf(mask);
+    const uint64_t second = LowestBitOf(mask & ~first);
+    if (second == 0) {
+      return;
+    }
+    self->set_affinity_mask(first);
+    auto partner = rex::thread::Thread::Create({}, [&] {
+      rex::thread::Thread::GetCurrentThread()->set_affinity_mask(second);
+      for (int n = 0; n < kRoundTrips; ++n) {
+        rex::thread::Wait(ping.get(), false);
+        pong->Set();
+      }
+    });
+    if (partner) {
+      std::array<clock::duration, kTimedRoundTrips> trips{};
+      for (int n = 0; n < kRoundTrips; ++n) {
+        const auto start = clock::now();
+        ping->Set();
+        rex::thread::Wait(pong.get(), false);
+        if (n >= kWarmupRoundTrips) {
+          trips[n - kWarmupRoundTrips] = clock::now() - start;
+        }
+      }
+      rex::thread::Wait(partner.get(), false);
+      auto median = trips.begin() + kTimedRoundTrips / 2;
+      std::nth_element(trips.begin(), median, trips.end());
+      cost = *median;
+    }
+    self->set_affinity_mask(mask);
+  });
+  if (measurer) {
+    rex::thread::Wait(measurer.get(), false);
+  }
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(cost) / 2;
+}
+
+inline void SpinPause() {
+#if defined(__x86_64__) || defined(_M_X64)
+  _mm_pause();
+#endif
+}
+
+// lock_count is host-endian, changed with interlocked operations.
+int32_t LoadLockCount(X_RTL_CRITICAL_SECTION* cs) {
+  return *reinterpret_cast<volatile int32_t*>(&cs->lock_count);
+}
+
+// The header's signal_state (big-endian 0 or 1) holds the permit a leaving owner hands to one
+// waiter: the section's event only wakes a sleeper, and a spinning waiter takes the permit without
+// a wait. A woken waiter that finds no permit (a spinner took it) waits again.
+constexpr uint32_t kPermit = std::endian::native == std::endian::big ? 1u : 0x01000000u;
+
+std::atomic_ref<uint32_t> PermitOf(X_RTL_CRITICAL_SECTION* cs) {
+  return std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(&cs->header.signal_state));
+}
+
+// Takes the permit a leaving owner published, and returns whether it did.
+bool TakePermit(X_RTL_CRITICAL_SECTION* cs) {
+  auto permit = PermitOf(cs);
+  if (permit.load(std::memory_order_relaxed) != kPermit) {
+    return false;
+  }
+  uint32_t expected = kPermit;
+  return permit.compare_exchange_strong(expected, 0, std::memory_order_seq_cst);
+}
+
+// Returns once the calling thread owns the section, after a failed enter counted it as a waiter:
+// it takes the permit, spinning for it up to the spin bound, and otherwise sleeps on the section's
+// event and tries again.
+void AcquireContended(ppc_ptr_t<X_RTL_CRITICAL_SECTION>& cs) {
+  X_RTL_CRITICAL_SECTION* section = cs;
+  const std::chrono::nanoseconds bound = GetCriticalSectionSpinBound();
+  while (true) {
+    if (TakePermit(section)) {
+      return;
+    }
+    if (bound.count() > 0) {
+      const auto end = std::chrono::steady_clock::now() + bound;
+      do {
+        SpinPause();
+        if (TakePermit(section)) {
+          return;
+        }
+      } while (std::chrono::steady_clock::now() < end);
+    }
+    // Create a full waiter.
+    if (xeKeWaitForSingleObject(reinterpret_cast<void*>(cs.host_address()), 8, 0, 0, nullptr) !=
+        X_STATUS_SUCCESS) {
+      // The wait failed (no event for the section): owned, as before the permit.
+      return;
+    }
+  }
+}
+
+}  // namespace
+
+void MeasureCriticalSectionSpinBound() {
+  std::call_once(critical_section_spin_once, [] {
+    if (rex::thread::logical_processor_count() < 2) {
+      REXKRNL_INFO("Contended critical sections do not spin on a host with 1 logical processor");
+      return;
+    }
+    const std::chrono::nanoseconds bound = MeasureBlockAndWake();
+    critical_section_spin_ns.store(bound.count(), std::memory_order_relaxed);
+    if (bound.count() == 0) {
+      REXKRNL_INFO("Contended critical sections do not spin: no 2 processors to measure across");
+      return;
+    }
+    REXKRNL_INFO(
+        "Contended critical sections spin for up to {} ns before they block, the measured host "
+        "block and wake cost across processors",
+        bound.count());
+  });
+}
+
+std::chrono::nanoseconds GetCriticalSectionSpinBound() {
+  return std::chrono::nanoseconds(critical_section_spin_ns.load(std::memory_order_relaxed));
+}
+
+void SetCriticalSectionSpinBoundForTest(std::chrono::nanoseconds bound) {
+  critical_section_spin_ns.store(bound.count(), std::memory_order_relaxed);
+}
+
 void xeRtlInitializeCriticalSection(X_RTL_CRITICAL_SECTION* cs, uint32_t cs_ptr) {
   cs->header.type = 1;      // EventSynchronizationObject (auto reset)
   cs->header.absolute = 0;  // spin count div 256
@@ -387,19 +548,32 @@ void RtlEnterCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) {
     return;
   }
 
-  // Spin loop
-  while (spin_count--) {
+  // Spin loop. After a failed exchange the console reads lock_count, exchanges again at -1, and
+  // stops spinning once it is above 0, which means threads wait.
+  bool spinning = spin_count != 0;
+  while (spinning) {
     if (rex::thread::atomic_cas(-1, 0, &cs->lock_count)) {
       // Acquired.
       cs->owning_thread = cur_thread;
       cs->recursion_count = 1;
       return;
     }
+    while (true) {
+      const int32_t count = LoadLockCount(cs);
+      if (count == -1) {
+        spinning = --spin_count != 0;
+        break;
+      }
+      if (count > 0 || --spin_count == 0) {
+        spinning = false;
+        break;
+      }
+      SpinPause();
+    }
   }
 
   if (rex::thread::atomic_inc(&cs->lock_count) != 0) {
-    // Create a full waiter.
-    xeKeWaitForSingleObject(reinterpret_cast<void*>(cs.host_address()), 8, 0, 0, nullptr);
+    AcquireContended(cs);
   }
 
   assert_true(cs->owning_thread == 0);
@@ -441,7 +615,9 @@ void RtlLeaveCriticalSection_entry(ppc_ptr_t<X_RTL_CRITICAL_SECTION> cs) {
   // Not owned - unlock!
   cs->owning_thread = 0;
   if (rex::thread::atomic_dec(&cs->lock_count) != -1) {
-    // There were waiters - wake one of them.
+    // There were waiters - hand the section to one of them: the permit for a spinning waiter, the
+    // event for a sleeping one.
+    PermitOf(cs).store(kPermit, std::memory_order_seq_cst);
     xeKeSetEvent(reinterpret_cast<X_KEVENT*>(cs.host_address()), 1, 0);
   }
 }

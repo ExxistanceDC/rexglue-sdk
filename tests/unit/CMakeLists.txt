@@ -129,6 +129,7 @@ catch_discover_tests(kernel_io_tests
 # The synchronisation exports under contention, on their own runtime in tool mode (as above).
 add_executable(kernel_sync_tests
     kernel/sync_exports_test.cpp
+    kernel/critical_section_test.cpp
 )
 target_include_directories(kernel_sync_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/include
