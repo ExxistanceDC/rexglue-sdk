@@ -6,6 +6,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
+#include <atomic>
+#include <deque>
+#include <thread>
+#include <vector>
+
 #include <rex/logging.h>
 #include <rex/system/util/object_table.h>
 #include <rex/system/xobject.h>
@@ -678,6 +684,102 @@ TEST_CASE("ObjectTable IsGuestCloseRefused only refuses modules", "[kernel][obje
   CHECK_FALSE(ObjectTable::IsGuestCloseRefused(nullptr, 0, "test"));
   CHECK_FALSE(ObjectTable::IsGuestCloseRefused(&plain, 0, "test"));
   CHECK(ObjectTable::IsGuestCloseRefused(&module, 0, "test"));
+}
+
+// =============================================================================
+// Lookups without the global critical region
+// =============================================================================
+
+namespace {
+
+// Counts its destructions (from any thread) and marks itself dead in its destructor, so a lookup
+// that returned an object after its last release shows.
+class StressObject : public XObject {
+ public:
+  static constexpr Type kObjectType = Type::Undefined;
+  static constexpr uint32_t kAlive = 0xA11CEu;
+  static std::atomic<int> destroyed;
+
+  StressObject() : XObject(Type::Undefined) {}
+  ~StressObject() override {
+    magic.store(0xDEADu);
+    destroyed.fetch_add(1);
+  }
+
+  std::atomic<uint32_t> magic{kAlive};
+};
+
+std::atomic<int> StressObject::destroyed{0};
+
+}  // namespace
+
+TEST_CASE("ObjectTable lookups while other threads add, close and grow the table",
+          "[kernel][object_table]") {
+  InitTestLogging();
+  StressObject::destroyed = 0;
+
+  ObjectTable table;
+  constexpr int kWriters = 2;
+  constexpr int kReaders = 4;
+  constexpr int kAddsPerWriter = 30000;  // Twice past the first table size between them.
+  constexpr size_t kRing = 4096;
+  std::array<std::atomic<X_HANDLE>, kRing> recent{};
+  std::atomic<size_t> next{0};
+  std::atomic<bool> stop{false};
+  std::atomic<int> dead_found{0};
+  std::atomic<int> found{0};
+  std::atomic<int> add_failures{0};
+  {
+    std::vector<std::jthread> readers;
+    for (int r = 0; r < kReaders; ++r) {
+      readers.emplace_back([&, r] {
+        size_t i = static_cast<size_t>(r) * 7919;
+        while (!stop.load(std::memory_order_relaxed)) {
+          const X_HANDLE handle = recent[i++ % kRing].load(std::memory_order_relaxed);
+          if (!handle) continue;
+          auto object = table.LookupObject<StressObject>(handle);
+          if (object) {
+            found.fetch_add(1, std::memory_order_relaxed);
+            if (object->magic.load() != StressObject::kAlive) dead_found.fetch_add(1);
+          }
+        }
+      });
+    }
+    std::vector<std::jthread> writers;
+    for (int w = 0; w < kWriters; ++w) {
+      writers.emplace_back([&] {
+        // Each writer keeps up to 8,000 objects open and closes them in the order it made them.
+        std::deque<X_HANDLE> open;
+        for (int n = 0; n < kAddsPerWriter; ++n) {
+          auto* object = new StressObject();
+          X_HANDLE handle = 0;
+          if (table.AddHandle(object, &handle) != X_STATUS_SUCCESS) {
+            add_failures.fetch_add(1);
+            object->Release();
+            continue;
+          }
+          object->Release();  // The table's reference keeps it.
+          recent[next.fetch_add(1) % kRing].store(handle, std::memory_order_relaxed);
+          open.push_back(handle);
+          if (open.size() > 8000) {
+            table.ReleaseHandle(open.front());
+            open.pop_front();
+          }
+        }
+        for (X_HANDLE handle : open) {
+          table.ReleaseHandle(handle);
+        }
+      });
+    }
+    writers.clear();
+    stop.store(true);
+  }
+  CHECK(add_failures.load() == 0);
+  CHECK(dead_found.load() == 0);
+  CHECK(found.load() > 0);
+  // Every object was destroyed exactly once: no reference leaked or dropped twice.
+  CHECK(StressObject::destroyed.load() == kWriters * kAddsPerWriter);
+  table.Reset();
 }
 
 // =============================================================================

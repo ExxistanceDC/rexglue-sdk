@@ -403,9 +403,20 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state, void* na
   // We identify this by setting wait_list_flink to a magic value. When set,
   // wait_list_blink will hold a handle to our object.
 
-  auto global_lock = rex::thread::global_critical_region::AcquireDirect();
-
   auto header = reinterpret_cast<X_DISPATCH_HEADER*>(native_ptr);
+
+  // An object already made for this header is found without the global critical region (the
+  // handle lookup takes the table's own lock): KeSetEvent, KeWaitForSingleObject and the
+  // critical sections' waits and wakes no longer queue behind whoever holds the global lock. The
+  // first use, and a stashed handle that names nothing, take the locked path below as before.
+  if (HasStashedHandle(header)) {
+    uint32_t handle = header->wait_list_blink;
+    if (auto object = kernel_state->object_table()->LookupObject<XObject>(handle)) {
+      return object;
+    }
+  }
+
+  auto global_lock = rex::thread::global_critical_region::AcquireDirect();
 
   if (as_type == -1) {
     as_type = header->type;

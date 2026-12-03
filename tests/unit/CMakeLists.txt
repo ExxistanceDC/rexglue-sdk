@@ -125,3 +125,36 @@ catch_discover_tests(kernel_io_tests
         LABELS "unit"
         TIMEOUT 60
 )
+
+# The synchronisation exports under contention, on their own runtime in tool mode (as above).
+add_executable(kernel_sync_tests
+    kernel/sync_exports_test.cpp
+)
+target_include_directories(kernel_sync_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+target_link_libraries(kernel_sync_tests PRIVATE
+    rexruntime
+    Catch2::Catch2WithMain
+)
+target_compile_options(kernel_sync_tests PRIVATE
+    -UTRACY_ENABLE -UREXGLUE_ENABLE_PROFILING
+    -UREXGLUE_ENABLE_PERF_COUNTERS -UREXGLUE_PROFILE_GUEST_FUNCTIONS
+)
+set_target_properties(kernel_sync_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexruntime>
+)
+if(UNIX AND NOT APPLE)
+    set_target_properties(kernel_sync_tests PROPERTIES
+        INSTALL_RPATH "$ORIGIN"
+        BUILD_WITH_INSTALL_RPATH ON
+    )
+endif()
+catch_discover_tests(kernel_sync_tests
+    TEST_PREFIX "unit."
+    PROPERTIES
+        LABELS "unit"
+        TIMEOUT 120
+)

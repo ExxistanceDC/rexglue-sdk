@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <string>
@@ -220,10 +221,22 @@ class XObject {
     return reinterpret_cast<T*>(CreateNative(sizeof(T)));
   }
 
-  // Stash native pointer into X_DISPATCH_HEADER
+  // Stash native pointer into X_DISPATCH_HEADER. The handle first, then the signature with
+  // release: GetNativeObject reads the signature without the global critical region (acquire),
+  // and a reader that sees it sees this handle.
   static void StashHandle(X_DISPATCH_HEADER* header, uint32_t handle) {
-    header->wait_list_flink = kXObjSignature;
     header->wait_list_blink = handle;
+    const rex::be<uint32_t> signature(kXObjSignature);
+    std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(&header->wait_list_flink))
+        .store(std::bit_cast<uint32_t>(signature), std::memory_order_release);
+  }
+
+  // Whether the header holds a stashed handle (StashHandle), read with acquire.
+  static bool HasStashedHandle(X_DISPATCH_HEADER* header) {
+    const uint32_t flink =
+        std::atomic_ref<uint32_t>(*reinterpret_cast<uint32_t*>(&header->wait_list_flink))
+            .load(std::memory_order_acquire);
+    return std::bit_cast<rex::be<uint32_t>>(flink).get() == kXObjSignature;
   }
 
   static uint32_t TimeoutTicksToMs(int64_t timeout_ticks);

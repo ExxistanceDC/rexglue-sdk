@@ -31,18 +31,28 @@ ObjectTable::~ObjectTable() {
 void ObjectTable::Reset() {
   auto global_lock = global_critical_region_.Acquire();
 
+  // Take the table out first (a lookup then finds nothing), and release the objects without
+  // table_mutex_: a destructor may come back into the table.
+  ObjectTableEntry* table = nullptr;
+  uint32_t capacity = 0;
+  {
+    std::unique_lock<std::shared_mutex> table_lock(table_mutex_);
+    table = table_;
+    capacity = table_capacity_;
+    table_capacity_ = 0;
+    last_free_entry_ = 0;
+    table_ = nullptr;
+  }
+
   // Release all objects.
-  for (uint32_t n = 0; n < table_capacity_; n++) {
-    ObjectTableEntry& entry = table_[n];
+  for (uint32_t n = 0; n < capacity; n++) {
+    ObjectTableEntry& entry = table[n];
     if (entry.object) {
       entry.object->Release();
     }
   }
 
-  table_capacity_ = 0;
-  last_free_entry_ = 0;
-  free(table_);
-  table_ = nullptr;
+  free(table);
 }
 
 X_STATUS ObjectTable::FindFreeSlot(uint32_t* out_slot) {
@@ -111,22 +121,30 @@ X_STATUS ObjectTable::AddHandle(XObject* object, X_HANDLE* out_handle) {
   {
     auto global_lock = global_critical_region_.Acquire();
 
-    // Find a free slot.
-    uint32_t slot = 0;
-    result = FindFreeSlot(&slot);
+    // Retain so long as the object is in the table (before a lookup can see it there).
+    object->Retain();
 
-    // Stash.
+    {
+      std::unique_lock<std::shared_mutex> table_lock(table_mutex_);
+
+      // Find a free slot.
+      uint32_t slot = 0;
+      result = FindFreeSlot(&slot);
+
+      // Stash.
+      if (XSUCCEEDED(result)) {
+        ObjectTableEntry& entry = table_[slot];
+        entry.object = object;
+        entry.handle_ref_count = 1;
+        handle = XObject::kHandleBase + (slot << 2);
+        object->handles().push_back(handle);
+      }
+    }
+
     if (XSUCCEEDED(result)) {
-      ObjectTableEntry& entry = table_[slot];
-      entry.object = object;
-      entry.handle_ref_count = 1;
-      handle = XObject::kHandleBase + (slot << 2);
-      object->handles().push_back(handle);
-
-      // Retain so long as the object is in the table.
-      object->Retain();
-
       REXSYS_NOISY_DEBUG("Added handle:{:08X} for {}", handle, typeid(*object).name());
+    } else {
+      object->Release();
     }
   }
 
@@ -194,15 +212,18 @@ X_STATUS ObjectTable::RemoveHandle(X_HANDLE handle) {
     return X_STATUS_INVALID_HANDLE;
   }
 
+  auto global_lock = global_critical_region_.Acquire();
   ObjectTableEntry* entry = LookupTable(handle);
   if (!entry) {
     return X_STATUS_INVALID_HANDLE;
   }
 
-  auto global_lock = global_critical_region_.Acquire();
   if (entry->object) {
     auto object = entry->object;
-    entry->object = nullptr;
+    {
+      std::unique_lock<std::shared_mutex> table_lock(table_mutex_);
+      entry->object = nullptr;
+    }
     assert_zero(entry->handle_ref_count);
     entry->handle_ref_count = 0;
 
@@ -311,14 +332,21 @@ std::vector<object_ref<XObject>> ObjectTable::GetAllObjects() {
 
 void ObjectTable::PurgeAllObjects() {
   auto lock = global_critical_region_.Acquire();
-  for (uint32_t slot = 0; slot < table_capacity_; slot++) {
-    auto& entry = table_[slot];
-    if (entry.object && !entry.object->is_host_object()) {
-      entry.handle_ref_count = 0;
-      entry.object->Release();
-
-      entry.object = nullptr;
+  // Out of the table first, released without table_mutex_ (a destructor may come back into it).
+  std::vector<XObject*> purged;
+  {
+    std::unique_lock<std::shared_mutex> table_lock(table_mutex_);
+    for (uint32_t slot = 0; slot < table_capacity_; slot++) {
+      auto& entry = table_[slot];
+      if (entry.object && !entry.object->is_host_object()) {
+        entry.handle_ref_count = 0;
+        purged.push_back(entry.object);
+        entry.object = nullptr;
+      }
     }
+  }
+  for (XObject* object : purged) {
+    object->Release();
   }
 }
 
@@ -353,9 +381,14 @@ XObject* ObjectTable::LookupObject(X_HANDLE handle, bool already_locked) {
     return nullptr;
   }
 
+  // Shared table_mutex_, not the global critical region: the code that changes the table holds
+  // both. The table's own reference keeps the object alive until the Retain below, since it is
+  // only dropped after the entry is cleared under table_mutex_. A caller that holds the global
+  // critical region already excludes every change.
   XObject* object = nullptr;
+  std::shared_lock<std::shared_mutex> table_lock(table_mutex_, std::defer_lock);
   if (!already_locked) {
-    global_critical_region_.mutex().lock();
+    table_lock.lock();
   }
 
   // Lower 2 bits are ignored.
@@ -372,10 +405,6 @@ XObject* ObjectTable::LookupObject(X_HANDLE handle, bool already_locked) {
   // Retain the object pointer.
   if (object) {
     object->Retain();
-  }
-
-  if (!already_locked) {
-    global_critical_region_.mutex().unlock();
   }
 
   return object;
@@ -464,6 +493,8 @@ bool ObjectTable::Save(stream::ByteStream* stream) {
 }
 
 bool ObjectTable::Restore(stream::ByteStream* stream) {
+  auto global_lock = global_critical_region_.Acquire();
+  std::unique_lock<std::shared_mutex> table_lock(table_mutex_);
   Resize(stream->Read<uint32_t>());
   for (uint32_t i = 0; i < table_capacity_; i++) {
     auto& entry = table_[i];
@@ -476,12 +507,14 @@ bool ObjectTable::Restore(stream::ByteStream* stream) {
 
 X_STATUS ObjectTable::RestoreHandle(X_HANDLE handle, XObject* object) {
   uint32_t slot = GetHandleSlot(handle);
+  auto global_lock = global_critical_region_.Acquire();
   assert_true(table_capacity_ > slot);
 
   if (table_capacity_ > slot) {
+    object->Retain();
+    std::unique_lock<std::shared_mutex> table_lock(table_mutex_);
     auto& entry = table_[slot];
     entry.object = object;
-    object->Retain();
   }
 
   return X_STATUS_SUCCESS;

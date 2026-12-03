@@ -10,6 +10,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -108,6 +109,11 @@ class ObjectTable {
   bool Resize(uint32_t new_capacity);
 
   rex::thread::global_critical_region global_critical_region_;
+  // Guards table_, table_capacity_ and the entries' object pointers for LookupObject, which takes
+  // it shared instead of the global critical region: a handle lookup (NtSetEvent, a wait) no longer
+  // queues behind whoever holds the global lock. Code that changes them holds the global critical
+  // region first and this lock exclusively, and calls nothing else while it holds it.
+  std::shared_mutex table_mutex_;
   std::mutex name_mutex_;
   uint32_t table_capacity_ = 0;
   ObjectTableEntry* table_ = nullptr;
