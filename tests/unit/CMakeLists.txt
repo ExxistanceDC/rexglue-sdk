@@ -90,3 +90,37 @@ catch_discover_tests(unit_tests
         LABELS "unit"
         TIMEOUT 60
 )
+
+# Kernel exports on a runtime set up in tool mode. A separate executable: a Runtime owns a guest
+# Memory, and a process holds one at a time (unit_tests shares its own, test_memory.cpp).
+add_executable(kernel_io_tests
+    kernel/io_exports_test.cpp
+)
+target_include_directories(kernel_io_tests PRIVATE
+    ${PROJECT_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}
+)
+target_link_libraries(kernel_io_tests PRIVATE
+    rexruntime
+    Catch2::Catch2WithMain
+)
+target_compile_options(kernel_io_tests PRIVATE
+    -UTRACY_ENABLE -UREXGLUE_ENABLE_PROFILING
+    -UREXGLUE_ENABLE_PERF_COUNTERS -UREXGLUE_PROFILE_GUEST_FUNCTIONS
+)
+set_target_properties(kernel_io_tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY $<TARGET_FILE_DIR:rexruntime>
+)
+if(UNIX AND NOT APPLE)
+    set_target_properties(kernel_io_tests PROPERTIES
+        INSTALL_RPATH "$ORIGIN"
+        BUILD_WITH_INSTALL_RPATH ON
+    )
+endif()
+catch_discover_tests(kernel_io_tests
+    TEST_PREFIX "unit."
+    PROPERTIES
+        LABELS "unit"
+        TIMEOUT 60
+)
