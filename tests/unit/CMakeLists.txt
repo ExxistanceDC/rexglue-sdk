@@ -14,6 +14,7 @@ add_executable(unit_tests
     core/hash_test.cpp
     core/stream_test.cpp
     core/chrono_test.cpp
+    core/clock_test.cpp
     core/wake_counter_test.cpp
     core/test_switches_test.cpp
     ui/vulkan_present_mode_test.cpp
