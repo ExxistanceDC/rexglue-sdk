@@ -278,7 +278,7 @@ class XmaContext {
 
   static void ConvertFrame(const uint8_t** samples, bool is_two_channel, uint8_t* output_buffer);
 
-  // Stream starts and pass ends (cvar xma_stream_restart_fix, off by default; xma_context.cpp).
+  // Stream starts and pass ends (cvar xma_stream_restart_fix, on by default; xma_context.cpp).
   // The frame header's skip fields: the start skip is present only in a stream's first frame,
   // the end skip only in its last.
   struct FrameSkips {
