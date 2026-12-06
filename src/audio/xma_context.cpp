@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -19,6 +20,7 @@
 #include <rex/audio/xma/context.h>
 #include <rex/audio/xma/decoder.h>
 #include <rex/audio/xma/helpers.h>
+#include <rex/cvar.h>
 #include <rex/dbg.h>
 #include <rex/logging.h>
 #include <rex/memory/ring_buffer.h>
@@ -40,6 +42,35 @@ extern "C" {
 
 // Credits for most of this code goes to:
 // https://github.com/koolkdev/libertyv/blob/master/libav_wrapper/xma2dec.c
+
+// Stream starts and pass ends, for titles that loop a sound by starting its stream again on the
+// same context (no clear, no hardware loop fields) and skipping the first 384 samples each time,
+// as FMOD does. Two changes, both only on a context with no hardware loop (loop_count 0):
+//  - A frame whose header has the start-skip field begins a new stream: the previous stream's
+//    held tail (the last frame's 320 samples in carry_frame_) and the codec's overlap history are
+//    dropped first, so the new stream decodes exactly as on a cleared context. Without this the
+//    old tail and 192 samples of start padding come out in front of the new stream: after a
+//    384-sample skip, a 512-sample near-silent hole before the sound.
+//  - A stream that begins with the same first frame as the stream before it on this context
+//    (a repeated pass) has its last 384 output samples crossfaded (raised cosine) into its own
+//    first 384 output samples, the lead-in the title skips, when its last frame (the frame with
+//    the end-skip field) is decoded. The output of a stream stops at the start of its last frame
+//    (that frame's samples stay held), 128-512 samples before the sound's end; the lead-in runs
+//    continuously into the sample the next pass starts on, so the join no longer steps. A first
+//    pass, or a stream not seen before, is never changed: its end is played as decoded.
+// Buffer refills of a running stream carry no start-skip field and keep their held tail.
+// Evidence (Forza Motorsport 4, disc 1): in all 3,769 mono engine, turbo and road-noise samples,
+// 115 stereo UI sounds and the music stream, every first frame carries the start-skip field and
+// no other frame does (382,186 middle frames); the end-skip field (0-384) is in the last frame of
+// all but 22 UI sounds and nowhere else. Restarting each of the 3,694 engine loops three times on
+// one context in an offline harness over this decoder: the join step falls from a median of
+// -12.6 to -42.2 dBFS (60 % to 0 % of joins over 8 times the sound's roughness) and the 512-sample
+// near-silent gap after each restart is gone; streams that never restart, double-buffered or late
+// second buffers, and hardware loops decode bit-identically with this on or off.
+REXCVAR_DEFINE_BOOL(xma_stream_restart_fix, false, "Audio",
+                    "XMA: a new stream drops the previous stream's held samples, and a stream "
+                    "played again on the same context has its end crossfaded into its skipped "
+                    "lead-in (smooth loop joins for titles that loop by restarting the stream)");
 
 namespace rex::audio {
 
@@ -447,6 +478,10 @@ void XmaContext::ResetDecoderState() {
   current_frame_remaining_subframes_ = 0;
   loop_frame_output_limit_ = 0;
   loop_start_skip_pending_ = false;
+  // xma_stream_restart_fix: no stream end is changed until the next stream start; which stream
+  // came last (stream_id_) is kept through a clear, dropped by a release.
+  stream_active_ = false;
+  stream_lead_in_valid_ = false;
 }
 
 void XmaContext::Disable() {
@@ -463,6 +498,7 @@ void XmaContext::Release() {
     StatsReset(true);
   }
   ResetDecoderState();
+  stream_id_ = 0;
   auto context_ptr = memory()->TranslateVirtual(guest_ptr());
   std::memset(context_ptr, 0, sizeof(XMA_CONTEXT_DATA));
 }
@@ -907,6 +943,19 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
   const uint32_t padding_start =
       static_cast<uint8_t>(stream.Copy(xma_frame_.data() + 1, packet_info.current_frame_size_));
 
+  // xma_stream_restart_fix (see the top of this file); not with the hardware loop, whose joins
+  // are exact: neither while a loop count is left nor on the frame a loop jump lands on (the last
+  // jump leaves the count at 0, and the loop start is often the stream's first frame).
+  const bool stream_fix = REXCVAR_GET(xma_stream_restart_fix) && data->loop_count == 0;
+  FrameSkips skips;
+  if (stream_fix) {
+    skips = ReadFrameSkips(xma_frame_.data(), 8 + padding_start, packet_info.current_frame_size_,
+                           data->is_stereo ? 2 : 1);
+    if (skips.parsed && skips.start && !loop_start_skip_pending_) {
+      BeginStream(8 + padding_start + packet_info.current_frame_size_);
+    }
+  }
+
   decoded_frame_.fill(0);
 
   if (PrepareDecoder(data->sample_rate, bool(data->is_stereo)) == 1) {
@@ -946,6 +995,24 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
       loop_frame_output_limit_ = pending_output_limit_;
       current_frame_remaining_subframes_ -=
           std::min(pending_start_skip_, current_frame_remaining_subframes_);
+
+      if (stream_fix && stream_active_) {
+        const bool whole = current_frame_remaining_subframes_ == (4 << data->is_stereo) &&
+                           loop_frame_output_limit_ == 0;
+        if (stream_output_frames_ == 0) {
+          // The stream's first output frame: its first 384 samples are the lead-in.
+          if (whole) {
+            std::memcpy(stream_lead_in_.data(), raw_frame_.data(),
+                        kStreamLeadInSamples * kBytesPerSample << data->is_stereo);
+            stream_lead_in_valid_ = true;
+          }
+        } else if (skips.parsed && skips.end && whole && stream_repeats_ &&
+                   stream_lead_in_valid_) {
+          // The last frame of a repeated pass: this is the pass's last output frame.
+          CrossfadePassEnd(bool(data->is_stereo));
+        }
+        ++stream_output_frames_;
+      }
     }
 
     std::memcpy(carry_frame_.data(), decoded_frame_.data() + pad_bytes, carry_bytes);
@@ -956,6 +1023,10 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
     // A dropped frame breaks the carry's adjacency; re-prime rather than splice
     // two blocks that are not neighbors.
     carry_valid_ = false;
+    stream_active_ = false;
+  }
+  if (stream_fix && skips.parsed && skips.end) {
+    stream_active_ = false;  // the stream's last frame: nothing more to change until the next start
   }
 
   // Compute where to go next.
@@ -988,6 +1059,143 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
     }
   }
   data->input_buffer_read_offset = next_input_offset;
+}
+
+XmaContext::FrameSkips XmaContext::ReadFrameSkips(const uint8_t* bits, uint32_t frame_offset,
+                                                  uint32_t frame_bits, uint32_t channels) {
+  // The XMA frame header in the order FFmpeg's decoder reads it (wmaprodec.c decode_frame with
+  // XMA's decode flags 0x10d6): the 15-bit length; the tile header (decode_tilehdr: up to 4
+  // subframes of 512 >> 0..2 samples, a "fixed layout" bit, per-channel bits only when the
+  // channels split differently, a length code 1 bit + 1 bit, none at the last 128 samples); with
+  // two channels a post-process bit (then a bit and 4 x 2 x 2 bits); 8 bits of DRC gain; then a
+  // skip bit, and under it a start-skip bit with 10 bits and an end-skip bit with 10 bits.
+  FrameSkips skips;
+  const uint32_t end = frame_offset + frame_bits;
+  uint32_t pos = frame_offset;
+  bool ok = channels >= 1 && channels <= 2;
+  auto get = [&](uint32_t count) -> uint32_t {
+    if (!ok || pos + count > end) {
+      ok = false;
+      return 0;
+    }
+    uint32_t value = 0;
+    for (uint32_t i = 0; i < count; ++i, ++pos) {
+      value = (value << 1) | ((bits[pos >> 3] >> (7 - (pos & 7))) & 1);
+    }
+    return value;
+  };
+  get(kBitsPerFrameHeader);
+  uint32_t samples[2] = {0, 0};
+  const bool fixed_layout = get(1) != 0;
+  uint32_t min_length = 0;
+  uint32_t channels_for_subframe = channels;
+  for (int guard = 0; ok && min_length < kSamplesPerFrame; ++guard) {
+    if (guard >= 16) {
+      ok = false;
+      break;
+    }
+    bool contains[2] = {false, false};
+    for (uint32_t c = 0; c < channels; ++c) {
+      if (samples[c] == min_length) {
+        contains[c] = fixed_layout || channels_for_subframe == 1 ||
+                      min_length == kSamplesPerFrame - kSamplesPerSubframe || get(1) != 0;
+      }
+    }
+    uint32_t length = kSamplesPerSubframe;
+    if (min_length != kSamplesPerFrame - kSamplesPerSubframe) {
+      const uint32_t shift = get(1) ? 1 + get(1) : 0;
+      length = kSamplesPerFrame >> shift;
+    }
+    min_length += length;
+    for (uint32_t c = 0; c < channels; ++c) {
+      if (contains[c]) {
+        samples[c] += length;
+        if (samples[c] > kSamplesPerFrame) {
+          ok = false;
+        }
+      } else if (samples[c] <= min_length) {
+        if (samples[c] < min_length) {
+          channels_for_subframe = 0;
+          min_length = samples[c];
+        }
+        ++channels_for_subframe;
+      }
+    }
+  }
+  if (channels > 1 && get(1)) {
+    if (get(1)) {
+      get(4 * channels * channels);
+    }
+  }
+  get(8);
+  if (get(1)) {
+    if (get(1)) {
+      skips.start = true;
+      get(10);
+    }
+    if (get(1)) {
+      skips.end = true;
+      get(10);
+    }
+  }
+  skips.parsed = ok;
+  return skips;
+}
+
+void XmaContext::BeginStream(uint32_t frame_bits_end) {
+  // Which data the stream starts with: its first frame, as copied for the decoder.
+  uint64_t id = 1469598103934665603ull;
+  for (uint32_t i = 1; i < (frame_bits_end + 7) / 8; ++i) {
+    id = (id ^ xma_frame_[i]) * 1099511628211ull;
+  }
+  id = ((id ^ frame_bits_end) * 1099511628211ull) | 1;
+  stream_repeats_ = id == stream_id_;
+  stream_id_ = id;
+  stream_active_ = true;
+  stream_lead_in_valid_ = false;
+  stream_output_frames_ = 0;
+  // The previous stream's held tail and the codec's overlap history are not part of this one: as
+  // on a cleared context (ResetDecoderState's decoder half), the codec reopens on this decode.
+  if (carry_valid_ || (av_context_ && av_context_->sample_rate != 0)) {
+    if (av_context_) {
+      av_context_->sample_rate = 0;
+      av_context_->channels = 0;
+    }
+    carry_valid_ = false;
+    pending_output_limit_ = 0;
+    pending_start_skip_ = 0;
+  }
+}
+
+void XmaContext::CrossfadePassEnd(bool is_two_channel) {
+  // raw_frame_ (big-endian int16, interleaved) is the pass's last output frame: its last 384
+  // samples fade from the pass into the stream's lead-in, sample i of one against sample i of
+  // the other, with a raised cosine.
+  struct Weights {
+    float w[kStreamLeadInSamples];
+    Weights() {
+      for (uint32_t i = 0; i < kStreamLeadInSamples; ++i) {
+        w[i] = static_cast<float>(0.5 - 0.5 * std::cos(3.14159265358979323846 * (i + 0.5) /
+                                                        kStreamLeadInSamples));
+      }
+    }
+  };
+  static const Weights weights;
+  const uint32_t channels = is_two_channel ? 2 : 1;
+  const uint32_t first = (kSamplesPerFrame - kStreamLeadInSamples) * channels;
+  for (uint32_t i = 0; i < kStreamLeadInSamples; ++i) {
+    for (uint32_t c = 0; c < channels; ++c) {
+      uint16_t a_raw, b_raw;
+      uint8_t* out = raw_frame_.data() + (first + i * channels + c) * kBytesPerSample;
+      std::memcpy(&a_raw, out, 2);
+      std::memcpy(&b_raw, stream_lead_in_.data() + (i * channels + c) * kBytesPerSample, 2);
+      const float a = static_cast<int16_t>(rex::byte_swap(a_raw));
+      const float b = static_cast<int16_t>(rex::byte_swap(b_raw));
+      const float v = std::clamp(std::nearbyint(a + (b - a) * weights.w[i]), -32768.0f, 32767.0f);
+      const uint16_t result = rex::byte_swap(static_cast<uint16_t>(static_cast<int16_t>(v)));
+      std::memcpy(out, &result, 2);
+    }
+  }
 }
 
 void XmaContext::ConvertFrame(const uint8_t** samples, bool is_two_channel,

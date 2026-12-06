@@ -278,6 +278,27 @@ class XmaContext {
 
   static void ConvertFrame(const uint8_t** samples, bool is_two_channel, uint8_t* output_buffer);
 
+  // Stream starts and pass ends (cvar xma_stream_restart_fix, off by default; xma_context.cpp).
+  // The frame header's skip fields: the start skip is present only in a stream's first frame,
+  // the end skip only in its last.
+  struct FrameSkips {
+    bool parsed = false;
+    bool start = false;
+    bool end = false;
+  };
+  static FrameSkips ReadFrameSkips(const uint8_t* bits, uint32_t frame_offset, uint32_t frame_bits,
+                                   uint32_t channels);
+  void BeginStream(uint32_t frame_bits_end);
+  void CrossfadePassEnd(bool is_two_channel);
+  // The samples a title skips after each start of a stream: the lead-in.
+  static const uint32_t kStreamLeadInSamples = 384;
+  bool stream_active_ = false;        // a stream begun by a start-skip frame is being decoded
+  bool stream_repeats_ = false;       // ... and it begins with the same frame as the one before it
+  bool stream_lead_in_valid_ = false;
+  uint32_t stream_output_frames_ = 0; // output frames of this stream so far
+  uint64_t stream_id_ = 0;            // FNV-1a of the stream's first frame (0 = none)
+  std::array<uint8_t, kStreamLeadInSamples * kBytesPerSample * 2> stream_lead_in_;
+
   // Stream statistics (TestSwitch::kXmaStreamStats, a developer test switch): read-only
   // observations of the context around each Work, Clear and Release; the output is unchanged.
   void StatsWorkBegin(const XMA_CONTEXT_DATA& data);
