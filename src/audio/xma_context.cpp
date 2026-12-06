@@ -51,26 +51,28 @@ extern "C" {
 //    dropped first, so the new stream decodes exactly as on a cleared context. Without this the
 //    old tail and 192 samples of start padding come out in front of the new stream: after a
 //    384-sample skip, a 512-sample near-silent hole before the sound.
-//  - A stream that begins with the same first frame as the stream before it on this context
-//    (a repeated pass) has its last 384 output samples crossfaded (raised cosine) into its own
-//    first 384 output samples, the lead-in the title skips, when its last frame (the frame with
-//    the end-skip field) is decoded. The output of a stream stops at the start of its last frame
-//    (that frame's samples stay held), 128-512 samples before the sound's end; the lead-in runs
-//    continuously into the sample the next pass starts on, so the join no longer steps. A first
-//    pass, or a stream not seen before, is never changed: its end is played as decoded.
+//  - Every stream begun that way has its last 384 output samples crossfaded (raised cosine) into
+//    its own first 384 output samples, the lead-in the title skips, when its last frame (the frame
+//    with the end-skip field) is decoded. The output of a stream stops at the start of its last
+//    frame (that frame's samples stay held), 128-512 samples before the sound's end; the lead-in
+//    runs continuously into the sample the next pass starts on, so the join no longer steps, the
+//    first join of a new voice included. A sound that is not played again ends in a 384-sample
+//    fade towards its lead-in (near silence) instead of a cut 128-512 samples short of its end.
+//    Not when the pass ends much quieter than its lead-in ends (PassEndHoldsLevel).
 // Buffer refills of a running stream carry no start-skip field and keep their held tail.
 // Evidence (Forza Motorsport 4, disc 1): in all 3,769 mono engine, turbo and road-noise samples,
 // 115 stereo UI sounds and the music stream, every first frame carries the start-skip field and
 // no other frame does (382,186 middle frames); the end-skip field (0-384) is in the last frame of
 // all but 22 UI sounds and nowhere else. Restarting each of the 3,694 engine loops three times on
 // one context in an offline harness over this decoder: the join step falls from a median of
-// -12.6 to -42.2 dBFS (60 % to 0 % of joins over 8 times the sound's roughness) and the 512-sample
-// near-silent gap after each restart is gone; streams that never restart, double-buffered or late
-// second buffers, and hardware loops decode bit-identically with this on or off.
+// -12.6 to -42.2 dBFS (60 % to 0 % of joins over 8 times the sound's roughness), the first join
+// included, and the 512-sample near-silent gap after each restart is gone; streams with no
+// end-skip frame, double-buffered or late second buffers, and hardware loops decode
+// bit-identically with this on or off.
 REXCVAR_DEFINE_BOOL(xma_stream_restart_fix, false, "Audio",
-                    "XMA: a new stream drops the previous stream's held samples, and a stream "
-                    "played again on the same context has its end crossfaded into its skipped "
-                    "lead-in (smooth loop joins for titles that loop by restarting the stream)");
+                    "XMA: a new stream drops the previous stream's held samples, and every "
+                    "stream's end is crossfaded into its skipped lead-in (smooth loop joins for "
+                    "titles that loop by restarting the stream)");
 
 namespace rex::audio {
 
@@ -478,8 +480,7 @@ void XmaContext::ResetDecoderState() {
   current_frame_remaining_subframes_ = 0;
   loop_frame_output_limit_ = 0;
   loop_start_skip_pending_ = false;
-  // xma_stream_restart_fix: no stream end is changed until the next stream start; which stream
-  // came last (stream_id_) is kept through a clear, dropped by a release.
+  // xma_stream_restart_fix: no stream end is changed until the next stream start.
   stream_active_ = false;
   stream_lead_in_valid_ = false;
 }
@@ -498,7 +499,6 @@ void XmaContext::Release() {
     StatsReset(true);
   }
   ResetDecoderState();
-  stream_id_ = 0;
   auto context_ptr = memory()->TranslateVirtual(guest_ptr());
   std::memset(context_ptr, 0, sizeof(XMA_CONTEXT_DATA));
 }
@@ -952,7 +952,7 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
     skips = ReadFrameSkips(xma_frame_.data(), 8 + padding_start, packet_info.current_frame_size_,
                            data->is_stereo ? 2 : 1);
     if (skips.parsed && skips.start && !loop_start_skip_pending_) {
-      BeginStream(8 + padding_start + packet_info.current_frame_size_);
+      BeginStream();
     }
   }
 
@@ -1006,9 +1006,9 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
                         kStreamLeadInSamples * kBytesPerSample << data->is_stereo);
             stream_lead_in_valid_ = true;
           }
-        } else if (skips.parsed && skips.end && whole && stream_repeats_ &&
-                   stream_lead_in_valid_) {
-          // The last frame of a repeated pass: this is the pass's last output frame.
+        } else if (skips.parsed && skips.end && whole && stream_lead_in_valid_ &&
+                   PassEndHoldsLevel(bool(data->is_stereo))) {
+          // The stream's last frame: this is the pass's last output frame.
           CrossfadePassEnd(bool(data->is_stereo));
         }
         ++stream_output_frames_;
@@ -1142,15 +1142,7 @@ XmaContext::FrameSkips XmaContext::ReadFrameSkips(const uint8_t* bits, uint32_t 
   return skips;
 }
 
-void XmaContext::BeginStream(uint32_t frame_bits_end) {
-  // Which data the stream starts with: its first frame, as copied for the decoder.
-  uint64_t id = 1469598103934665603ull;
-  for (uint32_t i = 1; i < (frame_bits_end + 7) / 8; ++i) {
-    id = (id ^ xma_frame_[i]) * 1099511628211ull;
-  }
-  id = ((id ^ frame_bits_end) * 1099511628211ull) | 1;
-  stream_repeats_ = id == stream_id_;
-  stream_id_ = id;
+void XmaContext::BeginStream() {
   stream_active_ = true;
   stream_lead_in_valid_ = false;
   stream_output_frames_ = 0;
@@ -1165,6 +1157,32 @@ void XmaContext::BeginStream(uint32_t frame_bits_end) {
     pending_output_limit_ = 0;
     pending_start_skip_ = 0;
   }
+}
+
+bool XmaContext::PassEndHoldsLevel(bool is_two_channel) const {
+  // The crossfade ends on the lead-in's last samples. A sound that ends in silence after a loud
+  // start would end on a 10 ms echo of its start instead (FM4's UI_Purchasing_Share_1_V2: its
+  // last sample from silence to -25 dBFS), so the fade is made only when the pass's last 64
+  // samples are at least half as loud (rms, all channels) as the lead-in's last 64. Evidence: the
+  // fade then stays on 3,684 of FM4's 3,694 engine loops and all 140 speech lines, and no UI
+  // sound's end gets louder.
+  const uint32_t channels = is_two_channel ? 2 : 1;
+  const uint32_t count = 64 * channels;
+  auto energy = [&](const uint8_t* bytes) {
+    double sum = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+      uint16_t raw;
+      std::memcpy(&raw, bytes + i * kBytesPerSample, 2);
+      const double v = static_cast<int16_t>(rex::byte_swap(raw));
+      sum += v * v;
+    }
+    return sum;
+  };
+  const double pass_end =
+      energy(raw_frame_.data() + (kSamplesPerFrame - 64) * channels * kBytesPerSample);
+  const double lead_in_end =
+      energy(stream_lead_in_.data() + (kStreamLeadInSamples - 64) * channels * kBytesPerSample);
+  return 4.0 * pass_end >= lead_in_end;
 }
 
 void XmaContext::CrossfadePassEnd(bool is_two_channel) {
