@@ -9,6 +9,10 @@
  *              See LICENSE file in the project root for full license text.
  */
 
+#include <atomic>
+#include <chrono>
+#include <thread>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <rex/logging.h>
@@ -199,6 +203,110 @@ TEST_CASE("FunctionDispatcher: UnregisterModule clears pool and slots", "[runtim
                                              kImageSize));
   uint32_t thunk_after = dispatcher.AllocateThunk(&DummyFn, kRegisterModBase + 0x100);
   CHECK(thunk_after == thunk);
+}
+
+namespace {
+
+// FM4ever: a module registering on one thread (it holds the dispatcher's mutex for the
+// whole module) must not hold up a callback another thread dispatches.
+constexpr uint32_t kBusyModBase = 0x8C000000u;
+constexpr uint32_t kCallbackAddress = 0x8D000040u;
+std::atomic<int> g_registering{0};   // 1 while RegisterSlowly is inside the register function
+std::atomic<bool> g_release{false};  // lets RegisterSlowly finish
+std::atomic<int> g_callback_runs{0};
+
+void CountingFn(PPCContext&, uint8_t*) { g_callback_runs.fetch_add(1); }
+
+void RegisterSlowly(rex::runtime::IModuleRegistrar* registrar) {
+  for (uint32_t i = 0; i < 1000; ++i) registrar->SetFunction(kBusyModBase + i * 4, &DummyFn);
+  g_registering = 1;
+  for (int i = 0; i < 10000 && !g_release.load(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+}
+
+}  // namespace
+
+TEST_CASE("FunctionDispatcher: GetFunction and Execute do not wait for a module registration",
+          "[runtime][dispatcher]") {
+  auto& memory = GetTestMemory();
+  rex::runtime::ExportResolver resolver;
+  rex::runtime::FunctionDispatcher dispatcher(&memory, &resolver);
+
+  constexpr uint32_t kCodeSize = 0x10000u;
+  constexpr uint32_t kImageSize = 0x100000u;
+  REQUIRE(dispatcher.InitializeFunctionTable(kBusyModBase, kCodeSize, kBusyModBase, kImageSize));
+  REQUIRE(dispatcher.InitializeFunctionTable(0x8D000000u, kCodeSize, 0x8D000000u, kImageSize));
+  REQUIRE(dispatcher.SetFunction(kCallbackAddress, &CountingFn));
+
+  g_registering = 0;
+  g_release = false;
+  g_callback_runs = 0;
+  std::thread registering(
+      [&] { dispatcher.RegisterModule("busy", kBusyModBase, &RegisterSlowly); });
+  while (!g_registering.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+  // The registration holds dispatch_mutex_ until g_release. Lookups and a dispatch return now:
+  // with the mutex on this path they would block until the 10 s give-up above.
+  const auto start = std::chrono::steady_clock::now();
+  CHECK(dispatcher.GetFunction(kCallbackAddress) == &CountingFn);
+  CHECK(dispatcher.GetFunction(kBusyModBase + 4) == &DummyFn);  // already written: visible
+  CHECK(dispatcher.GetFunction(kBusyModBase + 4 * 2000) == nullptr);
+  rex::runtime::ThreadState thread_state(2, 0x70000000u, 0x60000000u, &memory);
+  uint64_t args[] = {0};
+  dispatcher.Execute(&thread_state, kCallbackAddress, args, rex::countof(args));
+  const auto waited = std::chrono::steady_clock::now() - start;
+  const bool still_registering = !g_release.load();
+
+  g_release = true;
+  registering.join();
+
+  CHECK(still_registering);
+  CHECK(g_callback_runs.load() == 1);
+  CHECK(waited < std::chrono::seconds(5));
+  CHECK(dispatcher.GetFunction(kBusyModBase + 4 * 999) == &DummyFn);
+
+  dispatcher.UnregisterModule("busy");
+  CHECK(dispatcher.GetFunction(kBusyModBase + 4) == nullptr);
+  CHECK(dispatcher.GetFunction(kCallbackAddress) == &CountingFn);
+}
+
+TEST_CASE("FunctionDispatcher: a callback keeps resolving while other modules come and go",
+          "[runtime][dispatcher]") {
+  auto& memory = GetTestMemory();
+  rex::runtime::ExportResolver resolver;
+  rex::runtime::FunctionDispatcher dispatcher(&memory, &resolver);
+
+  constexpr uint32_t kCodeSize = 0x10000u;
+  constexpr uint32_t kImageSize = 0x100000u;
+  constexpr uint32_t kStableBase = 0x8E000000u;
+  REQUIRE(dispatcher.InitializeFunctionTable(kStableBase, kCodeSize, kStableBase, kImageSize));
+  REQUIRE(dispatcher.SetFunction(kStableBase + 0x40, &OtherFn));
+
+  std::atomic<bool> stop{false};
+  std::atomic<int> missing{0};
+  std::atomic<uint64_t> lookups{0};
+  std::thread reader([&] {
+    uint64_t n = 0;
+    while (!stop.load(std::memory_order_relaxed)) {
+      if (dispatcher.GetFunction(kStableBase + 0x40) != &OtherFn) missing.fetch_add(1);
+      ::PPCFunc* busy = dispatcher.GetFunction(kBusyModBase + 0x100);
+      if (busy != nullptr && busy != &DummyFn) missing.fetch_add(1);
+      ++n;
+    }
+    lookups = n;
+  });
+  g_release = true;  // RegisterSlowly returns at once
+  for (int load = 0; load < 30; ++load) {
+    REQUIRE(dispatcher.InitializeFunctionTable(kBusyModBase, kCodeSize, kBusyModBase, kImageSize));
+    dispatcher.RegisterModule("busy", kBusyModBase, &RegisterSlowly);
+    REQUIRE(dispatcher.AllocateThunk(&DummyFn, kBusyModBase + 0x100) != 0);
+    REQUIRE(dispatcher.UnregisterModule("busy").has_value());
+  }
+  stop = true;
+  reader.join();
+  CHECK(missing.load() == 0);
+  CHECK(lookups.load() > 0);
 }
 
 TEST_CASE("FunctionDispatcher: UnregisterModule on unknown id returns nullopt",

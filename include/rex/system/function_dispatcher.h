@@ -25,6 +25,7 @@
 #include <rex/memory.h>
 #include <rex/memory/mapped_memory.h>
 #include <rex/ppc/func.h>
+#include <rex/system/concurrent_function_map.h>
 #include <rex/system/export_resolver.h>
 #include <rex/system/thread_state.h>
 #include <rex/thread/mutex.h>
@@ -83,6 +84,8 @@ class FunctionDispatcher : public IModuleRegistrar {
   bool InitializeFunctionTable(uint32_t code_base, uint32_t code_size, uint32_t image_base,
                                uint32_t image_size, bool is_entrypoint = false);
   bool SetFunction(uint32_t guest_address, ::PPCFunc* func) override;
+  // Any thread, without a lock: never waits for a module's register or unregister (it sees the
+  // function as before or as after a write it overlaps).
   ::PPCFunc* GetFunction(uint32_t guest_address);
   bool HasAnyFunctionTable() const { return !module_tables_.empty(); }
   /**
@@ -133,8 +136,9 @@ class FunctionDispatcher : public IModuleRegistrar {
 
   rex::thread::global_critical_region global_critical_region_;
 
-  // Host-side function lookup.
-  std::unordered_map<uint32_t, ::PPCFunc*> function_table_;
+  // Host-side function lookup: GetFunction reads it without dispatch_mutex_ (in
+  // FM4ever); every write happens under dispatch_mutex_.
+  ConcurrentFunctionMap function_table_;
 
   // Per-module function table metadata.
   std::vector<ModuleTableInfo> module_tables_;
@@ -154,7 +158,8 @@ class FunctionDispatcher : public IModuleRegistrar {
   // Recorded state per module, keyed by module_id.
   std::unordered_map<std::string, ModuleRegistration> module_addresses_;
 
-  // Protects dispatcher metadata during module registration and callback dispatch.
+  // Protects dispatcher metadata during module registration; serializes the writes to
+  // function_table_. Callback dispatch (Execute, GetFunction) does not take it.
   mutable std::recursive_mutex dispatch_mutex_;
 };
 

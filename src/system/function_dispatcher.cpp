@@ -258,12 +258,12 @@ bool FunctionDispatcher::SetFunction(uint32_t guest_address, ::PPCFunc* func) {
     return false;
   }
 
-  function_table_[guest_address] = func;
+  function_table_.Set(guest_address, func);
 
   if (!memory_->SetFunction(guest_address, func)) {
     REXLOG_ERROR("SetFunction: dispatcher / Memory module-table state out of sync at {:08X}",
                  guest_address);
-    function_table_.erase(guest_address);
+    function_table_.Erase(guest_address);
     return false;
   }
 
@@ -274,12 +274,10 @@ bool FunctionDispatcher::SetFunction(uint32_t guest_address, ::PPCFunc* func) {
 }
 
 ::PPCFunc* FunctionDispatcher::GetFunction(uint32_t guest_address) {
-  std::lock_guard<std::recursive_mutex> lock(dispatch_mutex_);
-  auto it = function_table_.find(guest_address);
-  if (it != function_table_.end()) {
-    return it->second;
-  }
-  return nullptr;
+  // No dispatch_mutex_ (FM4ever): RegisterModule and UnregisterModule hold it for a
+  // whole module (thousands of functions, the unregister also frees the module's guest table),
+  // and every Execute - the audio worker's callback every 5.33 ms, APCs, DPCs - waited for them.
+  return function_table_.Find(guest_address);
 }
 
 uint32_t FunctionDispatcher::AllocateThunk(::PPCFunc* func, uint32_t caller_address) {
@@ -380,7 +378,7 @@ std::optional<std::pair<uint32_t, uint32_t>> FunctionDispatcher::UnregisterModul
                                });
 
   for (uint32_t addr : it->second.addresses) {
-    function_table_.erase(addr);
+    function_table_.Erase(addr);
     memory_->SetFunction(addr, nullptr);
   }
 
@@ -389,7 +387,7 @@ std::optional<std::pair<uint32_t, uint32_t>> FunctionDispatcher::UnregisterModul
     uint32_t pool_start = table_it->code_base + table_it->code_size;
     uint32_t pool_end = table_it->next_thunk_address;
     for (uint32_t addr = pool_start; addr < pool_end; addr += 4) {
-      function_table_.erase(addr);
+      function_table_.Erase(addr);
       memory_->SetFunction(addr, nullptr);
     }
     cleared_range = std::make_pair(pool_start, pool_end);

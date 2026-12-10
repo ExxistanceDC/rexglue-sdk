@@ -26,6 +26,7 @@ add_executable(unit_tests
     system/guest_path_test.cpp
     system/achievement_manager_test.cpp
     system/function_dispatcher_test.cpp
+    system/concurrent_function_map_test.cpp
     input/input_assignment_test.cpp
     input/dualsense_test.cpp
     audio/sdl_audio_driver_test.cpp

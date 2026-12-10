@@ -42,6 +42,7 @@ set(REXSYSTEM_SOURCES
     mmio_handler.cpp
     map_parser.cpp
     module.cpp
+    concurrent_function_map.cpp
     function_dispatcher.cpp
     gpu_plugin_loader.cpp
     thread.cpp
