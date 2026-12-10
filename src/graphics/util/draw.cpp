@@ -163,8 +163,37 @@ void GetHostViewportInfo(const RegisterFile& regs, uint32_t draw_resolution_scal
                          reg::RB_DEPTHCONTROL normalized_depth_control, bool convert_z_to_float24,
                          bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
                          ViewportInfo& viewport_info_out) {
+  GetHostViewportInfoRational(regs, draw_resolution_scale_x, 1, draw_resolution_scale_y, 1,
+                              origin_bottom_left, x_max, y_max, allow_reverse_z,
+                              normalized_depth_control, convert_z_to_float24, full_float24_in_0_to_1,
+                              pixel_shader_writes_depth, viewport_info_out);
+}
+
+void GetHostViewportInfoRational(const RegisterFile& regs, uint32_t draw_resolution_scale_x,
+                                 uint32_t draw_resolution_scale_x_denominator,
+                                 uint32_t draw_resolution_scale_y,
+                                 uint32_t draw_resolution_scale_y_denominator,
+                                 bool origin_bottom_left, uint32_t x_max, uint32_t y_max,
+                                 bool allow_reverse_z, reg::RB_DEPTHCONTROL normalized_depth_control,
+                                 bool convert_z_to_float24, bool full_float24_in_0_to_1,
+                                 bool pixel_shader_writes_depth, ViewportInfo& viewport_info_out) {
   assert_not_zero(draw_resolution_scale_x);
   assert_not_zero(draw_resolution_scale_y);
+  // FM4ever: a rational scale p / q per axis. A guest pixel edge g is host pixel edge
+  // floor(g p / q); the guest pixels within x host pixels are those whose start is below it. Whole
+  // scales (q = 1) take the plain products and quotients, exactly as before.
+  const uint32_t scale_numerator[] = {draw_resolution_scale_x, draw_resolution_scale_y};
+  const uint32_t scale_denominator[] = {
+      draw_resolution_scale_x_denominator ? draw_resolution_scale_x_denominator : 1,
+      draw_resolution_scale_y_denominator ? draw_resolution_scale_y_denominator : 1};
+  auto host_edge = [&](uint32_t axis, uint32_t guest) -> uint32_t {
+    const uint32_t p = scale_numerator[axis], q = scale_denominator[axis];
+    return q == 1 ? guest * p : uint32_t(uint64_t(guest) * p / q);
+  };
+  auto guest_within = [&](uint32_t axis, uint32_t host) -> uint32_t {
+    const uint32_t p = scale_numerator[axis], q = scale_denominator[axis];
+    return q == 1 ? host / p : uint32_t(((uint64_t(host) + 1) * q - 1) / p);
+  };
 
   // A vertex position goes the following path:
   //
@@ -325,7 +354,7 @@ void GetHostViewportInfo(const RegisterFile& regs, uint32_t draw_resolution_scal
 
   // The maximum value is at least the maximum host render target size anyway -
   // and a guest pixel is always treated as a whole with resolution scaling.
-  uint32_t xy_max_unscaled[] = {x_max / draw_resolution_scale_x, y_max / draw_resolution_scale_y};
+  uint32_t xy_max_unscaled[] = {guest_within(0, x_max), guest_within(1, y_max)};
   assert_not_zero(xy_max_unscaled[0]);
   assert_not_zero(xy_max_unscaled[1]);
 
@@ -343,8 +372,7 @@ void GetHostViewportInfo(const RegisterFile& regs, uint32_t draw_resolution_scal
       viewport_info_out.xy_offset[i] = 0;
       uint32_t extent_axis_unscaled =
           std::min(xenos::kTexture2DCubeMaxWidthHeight, xy_max_unscaled[i]);
-      viewport_info_out.xy_extent[i] =
-          extent_axis_unscaled * (i ? draw_resolution_scale_y : draw_resolution_scale_x);
+      viewport_info_out.xy_extent[i] = host_edge(i, extent_axis_unscaled);
       float extent_axis_unscaled_float = float(extent_axis_unscaled);
       float pixels_to_ndc_axis = 2.0f / extent_axis_unscaled_float;
       ndc_scale[i] = scale_xy[i] * pixels_to_ndc_axis;
@@ -369,7 +397,6 @@ void GetHostViewportInfo(const RegisterFile& regs, uint32_t draw_resolution_scal
       // vertices if we did flooring in host pixels. Instead of flooring, also
       // doing truncation for simplicity - since maxing with 0 is done anyway
       // (we only return viewports in the positive quarter-plane).
-      uint32_t axis_resolution_scale = i ? draw_resolution_scale_y : draw_resolution_scale_x;
       float offset_axis = offset_base_xy[i] + offset_add_xy[i];
       float scale_axis = scale_xy[i];
       float scale_axis_abs = std::abs(scale_xy[i]);
@@ -379,8 +406,8 @@ void GetHostViewportInfo(const RegisterFile& regs, uint32_t draw_resolution_scal
       uint32_t axis_1_int =
           uint32_t(rex::clamp_float(offset_axis + scale_axis_abs, 0.0f, axis_max_unscaled_float));
       uint32_t axis_extent_int = axis_1_int - axis_0_int;
-      viewport_info_out.xy_offset[i] = axis_0_int * axis_resolution_scale;
-      viewport_info_out.xy_extent[i] = axis_extent_int * axis_resolution_scale;
+      viewport_info_out.xy_offset[i] = host_edge(i, axis_0_int);
+      viewport_info_out.xy_extent[i] = host_edge(i, axis_1_int) - host_edge(i, axis_0_int);
       float ndc_scale_axis;
       float ndc_offset_axis;
       if (axis_extent_int) {

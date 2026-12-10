@@ -50,7 +50,9 @@ class DxbcShaderTranslator : public ShaderTranslator {
   DxbcShaderTranslator(ui::GraphicsProvider::GpuVendorID vendor_id, bool bindless_resources_used,
                        bool edram_rov_used, bool gamma_render_target_as_unorm8 = false,
                        bool msaa_2x_supported = true, uint32_t draw_resolution_scale_x = 1,
-                       uint32_t draw_resolution_scale_y = 1, bool force_emit_source_map = false);
+                       uint32_t draw_resolution_scale_y = 1, bool force_emit_source_map = false,
+                       uint32_t draw_resolution_scale_x_denominator = 1,
+                       uint32_t draw_resolution_scale_y_denominator = 1);
   ~DxbcShaderTranslator() override;
 
   // Stage linkage ordering and rules (must be respected not only within the
@@ -1046,9 +1048,34 @@ class DxbcShaderTranslator : public ShaderTranslator {
   // 4x MSAA.
   bool msaa_2x_supported_;
 
-  // Guest pixel host width / height.
+  // Guest pixel host width / height: draw_resolution_scale_x / _y over their denominators (FM4ever:
+  // a rational scale, 1 for a whole one). The *_scale_x_ / _y_ members are the whole-number layout
+  // of the scale (its ceiling, the scale itself when whole): the EDRAM tile sizes of the ROV path and
+  // memexport's host pixel choice, both left whole-number (the native renderer uses neither).
   uint32_t draw_resolution_scale_x_;
   uint32_t draw_resolution_scale_y_;
+  uint32_t draw_resolution_scale_x_numerator_;
+  uint32_t draw_resolution_scale_y_numerator_;
+  uint32_t draw_resolution_scale_x_denominator_;
+  uint32_t draw_resolution_scale_y_denominator_;
+  // Whether an axis is scaled (above 1), and the scale as a float - float(numerator) exactly for
+  // a whole scale, so whole scales translate to the same bytes as before.
+  bool draw_resolution_scaled_x() const {
+    return draw_resolution_scale_x_numerator_ > draw_resolution_scale_x_denominator_;
+  }
+  bool draw_resolution_scaled_y() const {
+    return draw_resolution_scale_y_numerator_ > draw_resolution_scale_y_denominator_;
+  }
+  float draw_resolution_scale_x_float() const {
+    return draw_resolution_scale_x_denominator_ == 1
+               ? float(draw_resolution_scale_x_numerator_)
+               : float(draw_resolution_scale_x_numerator_) / float(draw_resolution_scale_x_denominator_);
+  }
+  float draw_resolution_scale_y_float() const {
+    return draw_resolution_scale_y_denominator_ == 1
+               ? float(draw_resolution_scale_y_numerator_)
+               : float(draw_resolution_scale_y_numerator_) / float(draw_resolution_scale_y_denominator_);
+  }
 
   // Is currently writing the empty depth-only pixel shader, for
   // CompleteTranslation.

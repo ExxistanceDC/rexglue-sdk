@@ -281,6 +281,17 @@ void GetHostViewportInfo(const RegisterFile& regs, uint32_t draw_resolution_scal
                          reg::RB_DEPTHCONTROL normalized_depth_control, bool convert_z_to_float24,
                          bool full_float24_in_0_to_1, bool pixel_shader_writes_depth,
                          ViewportInfo& viewport_info_out);
+// FM4ever: the same at a rational resolution scale, numerator / denominator per axis (a guest pixel
+// edge g lands on host pixel floor(g * numerator / denominator), so neighbouring guest pixels tile).
+// With denominators of 1 the result is GetHostViewportInfo's, bit for bit.
+void GetHostViewportInfoRational(const RegisterFile& regs, uint32_t draw_resolution_scale_x,
+                                 uint32_t draw_resolution_scale_x_denominator,
+                                 uint32_t draw_resolution_scale_y,
+                                 uint32_t draw_resolution_scale_y_denominator,
+                                 bool origin_bottom_left, uint32_t x_max, uint32_t y_max,
+                                 bool allow_reverse_z, reg::RB_DEPTHCONTROL normalized_depth_control,
+                                 bool convert_z_to_float24, bool full_float24_in_0_to_1,
+                                 bool pixel_shader_writes_depth, ViewportInfo& viewport_info_out);
 
 struct Scissor {
   // Offset from render target UV = 0 to +UV.

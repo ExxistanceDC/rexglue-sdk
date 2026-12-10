@@ -60,7 +60,9 @@ DxbcShaderTranslator::DxbcShaderTranslator(ui::GraphicsProvider::GpuVendorID ven
                                            bool gamma_render_target_as_unorm8,
                                            bool msaa_2x_supported, uint32_t draw_resolution_scale_x,
                                            uint32_t draw_resolution_scale_y,
-                                           bool force_emit_source_map)
+                                           bool force_emit_source_map,
+                                           uint32_t draw_resolution_scale_x_denominator,
+                                           uint32_t draw_resolution_scale_y_denominator)
     : a_(shader_code_, statistics_),
       ao_(shader_object_, statistics_),
       vendor_id_(vendor_id),
@@ -68,11 +70,17 @@ DxbcShaderTranslator::DxbcShaderTranslator(ui::GraphicsProvider::GpuVendorID ven
       edram_rov_used_(edram_rov_used),
       gamma_render_target_as_unorm8_(gamma_render_target_as_unorm8),
       msaa_2x_supported_(msaa_2x_supported),
-      draw_resolution_scale_x_(draw_resolution_scale_x),
-      draw_resolution_scale_y_(draw_resolution_scale_y),
+      draw_resolution_scale_x_numerator_(draw_resolution_scale_x),
+      draw_resolution_scale_y_numerator_(draw_resolution_scale_y),
+      draw_resolution_scale_x_denominator_(draw_resolution_scale_x_denominator ? draw_resolution_scale_x_denominator : 1),
+      draw_resolution_scale_y_denominator_(draw_resolution_scale_y_denominator ? draw_resolution_scale_y_denominator : 1),
       emit_source_map_(force_emit_source_map || REXCVAR_GET(dxbc_source_map)) {
   assert_not_zero(draw_resolution_scale_x);
   assert_not_zero(draw_resolution_scale_y);
+  draw_resolution_scale_x_ = (draw_resolution_scale_x_numerator_ + draw_resolution_scale_x_denominator_ - 1) /
+                             draw_resolution_scale_x_denominator_;
+  draw_resolution_scale_y_ = (draw_resolution_scale_y_numerator_ + draw_resolution_scale_y_denominator_ - 1) /
+                             draw_resolution_scale_y_denominator_;
   // Don't allocate again and again for the first shader.
   shader_code_.reserve(8192);
   shader_object_.reserve(16384);
@@ -662,14 +670,14 @@ void DxbcShaderTranslator::StartPixelShader() {
     in_position_used_ |= 0b0011;
     a_.OpRoundNI(dxbc::Dest::R(param_gen_temp, 0b0011), dxbc::Src::V1D(in_reg_ps_position_));
     uint32_t resolution_scaled_axes =
-        uint32_t(draw_resolution_scale_x_ > 1) | (uint32_t(draw_resolution_scale_y_ > 1) << 1);
+        uint32_t(draw_resolution_scaled_x()) | (uint32_t(draw_resolution_scaled_y()) << 1);
     if (resolution_scaled_axes) {
       // Revert resolution scale - after truncating, so if the pixel position
       // is passed to tfetch (assuming the game doesn't round it by itself),
       // it will be sampled with higher resolution too.
       a_.OpMul(dxbc::Dest::R(param_gen_temp, resolution_scaled_axes), dxbc::Src::R(param_gen_temp),
-               dxbc::Src::LF(1.0f / draw_resolution_scale_x_, 1.0f / draw_resolution_scale_y_, 1.0f,
-                             1.0f));
+               dxbc::Src::LF(1.0f / draw_resolution_scale_x_float(),
+                             1.0f / draw_resolution_scale_y_float(), 1.0f, 1.0f));
     }
     if (shader_modification.pixel.param_gen_point) {
       // A point - always front-facing (the upper bit of X is 0), not a line
@@ -727,6 +735,8 @@ void DxbcShaderTranslator::StartPixelShader() {
         dxbc::Dest::R(system_temp_memexport_enabled_and_eM_written_, 0b0001));
     dxbc::Src memexport_enabled_src(
         dxbc::Src::R(system_temp_memexport_enabled_and_eM_written_, dxbc::Src::kXXXX));
+    // (FM4ever: on the whole-number layout of the scale - a fractional scale's host pixel choice is
+    // not done; the native renderer binds no memexport target.)
     uint32_t resolution_scaled_axes =
         uint32_t(draw_resolution_scale_x_ > 1) | (uint32_t(draw_resolution_scale_y_ > 1) << 1);
     if (resolution_scaled_axes) {
