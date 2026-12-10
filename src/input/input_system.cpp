@@ -466,6 +466,11 @@ X_RESULT InputSystem::GetState(uint32_t user_index, X_INPUT_STATE* out_state) {
     out_state->gamepad.buttons = static_cast<uint16_t>(buttons & ~consumed_buttons_[user_index]);
   }
 
+  if (result == X_ERROR_SUCCESS && out_state && guest_button_filter_) {
+    out_state->gamepad.buttons =
+        guest_button_filter_(user_index, static_cast<uint16_t>(out_state->gamepad.buttons));
+  }
+
   return result;
 }
 
@@ -562,6 +567,11 @@ void InputSystem::SetGuestDeviceFilter(std::function<bool(const DeviceInfo&)> fi
 void InputSystem::SetFaceButtonSwap(std::function<bool(const DeviceInfo&)> swap) {
   std::lock_guard lock(mutex_);
   face_button_swap_ = std::move(swap);
+}
+
+void InputSystem::SetGuestButtonFilter(std::function<uint16_t(uint32_t, uint16_t)> filter) {
+  std::lock_guard lock(mutex_);
+  guest_button_filter_ = std::move(filter);
 }
 
 void InputSystem::SetFirstUserFollowsPress(bool follow) {

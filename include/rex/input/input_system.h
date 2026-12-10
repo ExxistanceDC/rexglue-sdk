@@ -72,6 +72,13 @@ class InputSystem : public system::IInputSystem {
   /// an empty function clears it.
   void SetFaceButtonSwap(std::function<bool(const DeviceInfo&)> swap);
 
+  /// While set, the guest's buttons pass through `filter` on every GetState: it is given the user
+  /// and the buttons the guest would read, and returns the buttons the guest reads instead (an app
+  /// holding a button back for a moment, the first of a two-button chord; or keeping one to
+  /// itself). Called under the input lock on the guest's reads only, not while a UI blocker is
+  /// held, nor for GetStateForUI or keystrokes. An empty function clears it.
+  void SetGuestButtonFilter(std::function<uint16_t(uint32_t user_index, uint16_t buttons)> filter);
+
   /// While set (a title screen that signs in whichever controller presses start, with the one
   /// profile on guest user 0): a button pressed on a pad that does not feed user 0, while user 0's
   /// own pads are idle, makes that pad user 0's (DeviceAssignment::MakeFirstUser), and the guest
@@ -170,6 +177,7 @@ class InputSystem : public system::IInputSystem {
   std::atomic<int> ui_input_blockers_{0};
   std::function<bool(const DeviceInfo&)> guest_device_filter_;  // under mutex_
   std::function<bool(const DeviceInfo&)> face_button_swap_;     // under mutex_
+  std::function<uint16_t(uint32_t, uint16_t)> guest_button_filter_;  // under mutex_
   bool SwapsFaceButtons(DeviceId id) const;
   bool first_user_follows_press_ = false;  // under mutex_
   // Masked out per user until the guest sees them released.
