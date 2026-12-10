@@ -62,7 +62,8 @@ DxbcShaderTranslator::DxbcShaderTranslator(ui::GraphicsProvider::GpuVendorID ven
                                            uint32_t draw_resolution_scale_y,
                                            bool force_emit_source_map,
                                            uint32_t draw_resolution_scale_x_denominator,
-                                           uint32_t draw_resolution_scale_y_denominator)
+                                           uint32_t draw_resolution_scale_y_denominator,
+                                           bool draw_resolution_scale_constants)
     : a_(shader_code_, statistics_),
       ao_(shader_object_, statistics_),
       vendor_id_(vendor_id),
@@ -74,7 +75,8 @@ DxbcShaderTranslator::DxbcShaderTranslator(ui::GraphicsProvider::GpuVendorID ven
       draw_resolution_scale_y_numerator_(draw_resolution_scale_y),
       draw_resolution_scale_x_denominator_(draw_resolution_scale_x_denominator ? draw_resolution_scale_x_denominator : 1),
       draw_resolution_scale_y_denominator_(draw_resolution_scale_y_denominator ? draw_resolution_scale_y_denominator : 1),
-      emit_source_map_(force_emit_source_map || REXCVAR_GET(dxbc_source_map)) {
+      emit_source_map_(force_emit_source_map || REXCVAR_GET(dxbc_source_map)),
+      draw_resolution_scale_constants_(draw_resolution_scale_constants) {
   assert_not_zero(draw_resolution_scale_x);
   assert_not_zero(draw_resolution_scale_y);
   draw_resolution_scale_x_ = (draw_resolution_scale_x_numerator_ + draw_resolution_scale_x_denominator_ - 1) /
@@ -86,6 +88,24 @@ DxbcShaderTranslator::DxbcShaderTranslator(ui::GraphicsProvider::GpuVendorID ven
   shader_object_.reserve(16384);
 }
 DxbcShaderTranslator::~DxbcShaderTranslator() = default;
+
+dxbc::Src DxbcShaderTranslator::DrawResolutionScaleSrc() {
+  if (draw_resolution_scale_in_constants()) {
+    return LoadSystemConstant(SystemConstants::Index::kDrawResolutionScale,
+                              offsetof(SystemConstants, draw_resolution_scale), dxbc::Src::kXYZW);
+  }
+  return dxbc::Src::LF(draw_resolution_scale_x_float(), draw_resolution_scale_y_float(), 1.0f, 1.0f);
+}
+
+dxbc::Src DxbcShaderTranslator::DrawResolutionScaleInverseSrc() {
+  if (draw_resolution_scale_in_constants()) {
+    return LoadSystemConstant(SystemConstants::Index::kDrawResolutionScaleInverse,
+                              offsetof(SystemConstants, draw_resolution_scale_inverse),
+                              dxbc::Src::kXYZW);
+  }
+  return dxbc::Src::LF(1.0f / draw_resolution_scale_x_float(), 1.0f / draw_resolution_scale_y_float(),
+                       1.0f, 1.0f);
+}
 
 std::vector<uint8_t> DxbcShaderTranslator::CreateDepthOnlyPixelShader() {
   is_depth_only_pixel_shader_ = true;
@@ -676,8 +696,7 @@ void DxbcShaderTranslator::StartPixelShader() {
       // is passed to tfetch (assuming the game doesn't round it by itself),
       // it will be sampled with higher resolution too.
       a_.OpMul(dxbc::Dest::R(param_gen_temp, resolution_scaled_axes), dxbc::Src::R(param_gen_temp),
-               dxbc::Src::LF(1.0f / draw_resolution_scale_x_float(),
-                             1.0f / draw_resolution_scale_y_float(), 1.0f, 1.0f));
+               DrawResolutionScaleInverseSrc());
     }
     if (shader_modification.pixel.param_gen_point) {
       // A point - always front-facing (the upper bit of X is 0), not a line
@@ -2182,6 +2201,9 @@ const DxbcShaderTranslator::SystemConstantRdef DxbcShaderTranslator::system_cons
     {"xe_edram_rt_blend_factors_ops", ShaderRdefTypeIndex::kUint4, sizeof(uint32_t) * 4},
 
     {"xe_edram_blend_constant", ShaderRdefTypeIndex::kFloat4, sizeof(float) * 4},
+
+    {"xe_draw_resolution_scale", ShaderRdefTypeIndex::kFloat4, sizeof(float) * 4},
+    {"xe_draw_resolution_scale_inverse", ShaderRdefTypeIndex::kFloat4, sizeof(float) * 4},
 };
 
 void DxbcShaderTranslator::WriteResourceDefinition() {

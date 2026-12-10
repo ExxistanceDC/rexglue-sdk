@@ -52,7 +52,8 @@ class DxbcShaderTranslator : public ShaderTranslator {
                        bool msaa_2x_supported = true, uint32_t draw_resolution_scale_x = 1,
                        uint32_t draw_resolution_scale_y = 1, bool force_emit_source_map = false,
                        uint32_t draw_resolution_scale_x_denominator = 1,
-                       uint32_t draw_resolution_scale_y_denominator = 1);
+                       uint32_t draw_resolution_scale_y_denominator = 1,
+                       bool draw_resolution_scale_constants = false);
   ~DxbcShaderTranslator() override;
 
   // Stage linkage ordering and rules (must be respected not only within the
@@ -483,6 +484,12 @@ class DxbcShaderTranslator : public ShaderTranslator {
     // The constant blend factor for the respective modes.
     float edram_blend_constant[4];
 
+    // (FM4ever) The draw resolution scale and its reciprocal per axis (x, y, 1, 1; 1 on an axis that
+    // is not scaled up), for a translator made with draw_resolution_scale_constants: its shaders read
+    // them here instead of carrying them as literals, so they are the same bytes at every scale.
+    float draw_resolution_scale[4];
+    float draw_resolution_scale_inverse[4];
+
    private:
     friend class DxbcShaderTranslator;
 
@@ -534,6 +541,9 @@ class DxbcShaderTranslator : public ShaderTranslator {
       kEdramRTBlendFactorsOps,
 
       kEdramBlendConstant,
+
+      kDrawResolutionScale,
+      kDrawResolutionScaleInverse,
 
       kCount,
     };
@@ -1064,12 +1074,25 @@ class DxbcShaderTranslator : public ShaderTranslator {
   uint32_t draw_resolution_scale_y_denominator_;
   // Whether an axis is scaled (above 1), and the scale as a float - float(numerator) exactly for
   // a whole scale, so whole scales translate to the same bytes as before.
+  // (FM4ever) With the scale in the system constants (below), both axes always count as scaled: the
+  // code is then the same at every scale, an unscaled axis reading 1 at run time.
   bool draw_resolution_scaled_x() const {
-    return draw_resolution_scale_x_numerator_ > draw_resolution_scale_x_denominator_;
+    return draw_resolution_scale_in_constants() ||
+           draw_resolution_scale_x_numerator_ > draw_resolution_scale_x_denominator_;
   }
   bool draw_resolution_scaled_y() const {
-    return draw_resolution_scale_y_numerator_ > draw_resolution_scale_y_denominator_;
+    return draw_resolution_scale_in_constants() ||
+           draw_resolution_scale_y_numerator_ > draw_resolution_scale_y_denominator_;
   }
+  // (FM4ever) Whether the shaders take the scale from SystemConstants::draw_resolution_scale /
+  // _inverse rather than from literals: asked for at construction. At every scale then, 1 and below
+  // too (the constants read 1 there, and no texture is resolution-scaled): one translation of a
+  // shader serves every scale.
+  bool draw_resolution_scale_constants_ = false;
+  bool draw_resolution_scale_in_constants() const { return draw_resolution_scale_constants_; }
+  // (x, y, 1, 1) of the scale, and of its reciprocal: literals, or the system constants.
+  dxbc::Src DrawResolutionScaleSrc();
+  dxbc::Src DrawResolutionScaleInverseSrc();
   float draw_resolution_scale_x_float() const {
     return draw_resolution_scale_x_denominator_ == 1
                ? float(draw_resolution_scale_x_numerator_)
