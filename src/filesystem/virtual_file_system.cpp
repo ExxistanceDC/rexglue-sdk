@@ -345,6 +345,127 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
     desired_access |= FileAccess::kFileReadData | FileAccess::kFileWriteData;
   }
 
+  const bool observed = static_cast<bool>(open_observer_);
+  const auto start =
+      observed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+  OpenFileEvent event;
+  event.path = path;
+  X_STATUS status = X_STATUS_SUCCESS;
+  if (!OpenFileUnlocked(root_entry, path, creation_disposition, desired_access, is_directory,
+                        is_non_directory, out_file, out_action, &status, &event)) {
+    status = OpenFileLocked(root_entry, path, creation_disposition, desired_access, is_directory,
+                            is_non_directory, out_file, out_action);
+  }
+  if (observed) {
+    event.status = status;
+    event.elapsed_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now() - start)
+                                    .count());
+    open_observer_(event);
+  }
+  return status;
+}
+
+bool VirtualFileSystem::LookupForOpen(Entry* root_entry, const std::string_view path,
+                                      Entry** out_parent, Entry** out_entry) {
+  auto global_lock = global_critical_region_.Acquire();
+  *out_parent = nullptr;
+  *out_entry = nullptr;
+  auto base_path = rex::string::utf8_find_base_guest_path(path);
+  if (!base_path.empty()) {
+    *out_parent = !root_entry ? ResolvePath(base_path) : root_entry->ResolvePath(base_path);
+    if (!*out_parent) {
+      return false;
+    }
+    auto file_name = rex::string::utf8_find_name_from_guest_path(path);
+    *out_entry = (*out_parent)->GetChild(file_name);
+  } else {
+    *out_entry = !root_entry ? ResolvePath(path) : root_entry->GetChild(path);
+  }
+  return true;
+}
+
+bool VirtualFileSystem::OpenFileUnlocked(Entry* root_entry, const std::string_view path,
+                                         FileDisposition creation_disposition,
+                                         uint32_t desired_access, bool is_directory,
+                                         bool is_non_directory, File** out_file,
+                                         FileAction* out_action, X_STATUS* out_status,
+                                         OpenFileEvent* event) {
+  (void)is_non_directory;
+  // An existing file opened as it is: nothing to create, truncate or replace.
+  if (is_directory || (creation_disposition != FileDisposition::kOpen &&
+                       creation_disposition != FileDisposition::kOpenIf)) {
+    return false;
+  }
+  std::shared_ptr<EntryOpenState> pin;
+  Entry* entry = nullptr;
+  HostPathEntry* host_entry = nullptr;
+  std::filesystem::path host_path;
+  bool allow_share_delete = false;
+  {
+    auto global_lock = global_critical_region_.Acquire();
+    Entry* parent_entry = nullptr;
+    if (!LookupForOpen(root_entry, path, &parent_entry, &entry) || !entry) {
+      return false;  // no parent, or a file to create: the locked open answers
+    }
+    host_entry = dynamic_cast<HostPathEntry*>(entry);
+    if (!host_entry || (entry->attributes() & kFileAttributeDirectory)) {
+      return false;
+    }
+    // A pending delete: refused by the locked open.
+    if (entry->delete_on_close() && entry->open_files() > 0) {
+      return false;
+    }
+    // As the locked open: a write to a read-only file or directory is opened for reading.
+    const bool wants_write = desired_access & FileAccess::kFileWriteData ||
+                             desired_access & FileAccess::kFileAppendData;
+    if (wants_write && ((parent_entry && parent_entry->is_read_only()) || entry->is_read_only())) {
+      REXFS_WARN("Attempted to open read-only file/dir for write: {}", path);
+      desired_access = FileAccess::kGenericRead | FileAccess::kFileReadData;
+    }
+    // Counted as open from here: a close of the entry's last file, set for deletion, leaves the
+    // entry and its host file in place until this open is done (it then deletes at the last close,
+    // as for any open made before the delete was set).
+    pin = entry->PinOpen();
+    host_path = host_entry->host_path();
+    allow_share_delete = host_entry->allow_share_delete();
+  }
+
+  // The host open, which the rest of the runtime no longer waits for. Its existence check is the
+  // open itself: a file gone from the host fails here, and the locked open below then finds it
+  // gone and drops the entry, as it always did.
+  const auto host_start = std::chrono::steady_clock::now();
+  if (before_unlocked_host_open_) {
+    before_unlocked_host_open_(path);
+  }
+  auto file_handle = HostPathEntry::OpenHostFile(host_path, desired_access, allow_share_delete);
+  const uint64_t host_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        std::chrono::steady_clock::now() - host_start)
+                                        .count());
+  if (file_handle) {
+    auto global_lock = global_critical_region_.Acquire();
+    // The entry is still there (the pin's state is its own: an entry gone meanwhile, by an
+    // unmount or a delete by path, left it null) and its host file was not renamed meanwhile.
+    if (pin->entry == entry && host_entry->host_path() == host_path) {
+      *out_status = host_entry->OpenWithHostFile(desired_access, std::move(file_handle), out_file);
+      *out_action = XSUCCEEDED(*out_status) ? FileAction::kOpened : FileAction::kDoesNotExist;
+      Entry::ReleaseOpen(pin);  // the new File holds the entry's count up: no delete here
+      event->host_open_ns = host_ns;
+      event->host_open_unlocked = true;
+      return true;
+    }
+  }
+  // The host file is closed before the pin goes: the pin's release may delete it.
+  file_handle.reset();
+  Entry::ReleaseOpen(pin);
+  return false;
+}
+
+X_STATUS VirtualFileSystem::OpenFileLocked(Entry* root_entry, const std::string_view path,
+                                           FileDisposition creation_disposition,
+                                           uint32_t desired_access, bool is_directory,
+                                           bool is_non_directory, File** out_file,
+                                           FileAction* out_action) {
   // The whole open under the global critical region: the entry found below is a plain pointer,
   // and the last close of an entry set for deletion (File::~File) deletes it under the same
   // region. Held from the lookup until the new File counts itself open on the entry, so the
@@ -356,19 +477,9 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
   // If no device or parent, fail.
   Entry* parent_entry = nullptr;
   Entry* entry = nullptr;
-
-  auto base_path = rex::string::utf8_find_base_guest_path(path);
-  if (!base_path.empty()) {
-    parent_entry = !root_entry ? ResolvePath(base_path) : root_entry->ResolvePath(base_path);
-    if (!parent_entry) {
-      *out_action = FileAction::kDoesNotExist;
-      return X_STATUS_NO_SUCH_FILE;
-    }
-
-    auto file_name = rex::string::utf8_find_name_from_guest_path(path);
-    entry = parent_entry->GetChild(file_name);
-  } else {
-    entry = !root_entry ? ResolvePath(path) : root_entry->GetChild(path);
+  if (!LookupForOpen(root_entry, path, &parent_entry, &entry)) {
+    *out_action = FileAction::kDoesNotExist;
+    return X_STATUS_NO_SUCH_FILE;
   }
 
   if (entry) {

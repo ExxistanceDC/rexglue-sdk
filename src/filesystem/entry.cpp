@@ -69,18 +69,23 @@ File::~File() {
   if (!open_state_) {
     return;
   }
+  // Its subclass's host handle is closed by now (members go before the base), so a host file can
+  // be removed.
+  Entry::ReleaseOpen(open_state_);
+}
+
+void Entry::ReleaseOpen(const std::shared_ptr<EntryOpenState>& state) {
   // The count goes down and a pending delete is carried out in one step under the global
-  // critical region, which VirtualFileSystem::OpenFile holds from its lookup until its File is
-  // counted: an open never sees the last handle gone with the entry still there, so it never
-  // takes an entry this close is about to delete, nor reopens one set for deletion (its own
-  // close would then delete what it wrote).
+  // critical region, which VirtualFileSystem::OpenFile holds from its lookup until its File (or
+  // its pin, PinOpen) is counted: an open never sees the last handle gone with the entry still
+  // there, so it never takes an entry this close is about to delete, nor reopens one set for
+  // deletion (its own close would then delete what it wrote).
   auto global_lock = rex::thread::global_critical_region::AcquireDirect();
-  if (open_state_->open_files.fetch_sub(1, std::memory_order_acq_rel) != 1) {
+  if (state->open_files.fetch_sub(1, std::memory_order_acq_rel) != 1) {
     return;
   }
-  // The last file open on the entry. Its subclass's host handle is closed by now (members go
-  // before the base), so a host file can be removed.
-  Entry* entry = open_state_->entry;
+  // The last file open on the entry.
+  Entry* entry = state->entry;
   if (entry && entry->delete_on_close()) {
     entry->DeleteOnClose();
   }

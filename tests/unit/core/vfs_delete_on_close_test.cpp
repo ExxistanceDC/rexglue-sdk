@@ -263,6 +263,9 @@ TEST_CASE("VFS delete on close: opens and deletes on two threads", "[filesystem]
       } else if (status != X_STATUS_NO_SUCH_FILE && status != X_STATUS_DELETE_PENDING) {
         unexpected.fetch_add(1);
       }
+      // A breath between opens: a loop that takes the global critical region back at once can keep
+      // the other thread from ever getting it (the region's mutex is not fair).
+      std::this_thread::sleep_for(std::chrono::microseconds(50));
     }
   });
 

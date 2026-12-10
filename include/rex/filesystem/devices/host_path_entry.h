@@ -33,6 +33,16 @@ class HostPathEntry : public Entry {
   const std::filesystem::path& host_path() const { return host_path_; }
 
   X_STATUS Open(uint32_t desired_access, File** out_file) override;
+  // Open in two parts, for VirtualFileSystem::OpenFile: the host file's open, which touches no
+  // entry and needs no lock (a first open under an antivirus scan can take tens of milliseconds),
+  // then the File on that host file, under the global critical region. Open is the two together.
+  // The read-only check is the caller's.
+  static std::unique_ptr<FileHandle> OpenHostFile(const std::filesystem::path& host_path,
+                                                  uint32_t desired_access,
+                                                  bool allow_share_delete);
+  X_STATUS OpenWithHostFile(uint32_t desired_access, std::unique_ptr<FileHandle> file_handle,
+                            File** out_file);
+  bool allow_share_delete() const;  // the device's
   bool IsEmptyDirectory() const override;
   bool Truncate() override;
 

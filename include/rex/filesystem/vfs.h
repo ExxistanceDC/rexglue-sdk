@@ -57,6 +57,15 @@ struct AttributeQueryEvent {
   uint64_t elapsed_ns = 0;
 };
 
+/// One OpenFile call, for an observer (a log of slow opens).
+struct OpenFileEvent {
+  std::string_view path;
+  X_STATUS status = 0;
+  uint64_t elapsed_ns = 0;    // the whole call, waits for the global critical region included
+  uint64_t host_open_ns = 0;  // the host file's open, when it ran outside the region (else 0)
+  bool host_open_unlocked = false;  // the host open ran outside the global critical region
+};
+
 struct AttributeCacheStats {
   uint64_t queries = 0, hits = 0, stores = 0, verified = 0, mismatches = 0, flushes = 0;
 };
@@ -93,12 +102,45 @@ class VirtualFileSystem {
   Entry* CreatePath(const std::string_view path, uint32_t attributes);
   bool DeletePath(const std::string_view path);
 
+  /// Opens or creates @p path. An existing file on a host-path device opened as it is (kOpen,
+  /// kOpenIf) has its host file opened outside the global critical region: the entry is pinned
+  /// under the region (Entry::PinOpen), the host open runs without it, and the File is made under
+  /// it again. Everything else, and any open whose host part fails or whose entry went meanwhile,
+  /// runs wholly under the region as before.
   X_STATUS OpenFile(Entry* root_entry, const std::string_view path,
                     FileDisposition creation_disposition, uint32_t desired_access,
                     bool is_directory, bool is_non_directory, File** out_file,
                     FileAction* out_action);
+  /// Called after every OpenFile, outside the VFS's locks. Set before the guest runs.
+  void set_open_observer(std::function<void(const OpenFileEvent&)> observer) {
+    open_observer_ = std::move(observer);
+  }
+  /// Called on the opening thread just before a host file is opened outside the global critical
+  /// region, with the guest path (tests and test aids: a slow host open). Set before the guest
+  /// runs.
+  void set_before_unlocked_host_open(std::function<void(std::string_view path)> hook) {
+    before_unlocked_host_open_ = std::move(hook);
+  }
 
  private:
+  // The open wholly under the global critical region.
+  X_STATUS OpenFileLocked(Entry* root_entry, const std::string_view path,
+                          FileDisposition creation_disposition, uint32_t desired_access,
+                          bool is_directory, bool is_non_directory, File** out_file,
+                          FileAction* out_action);
+  // The open of an existing host file with its host part outside the region; false (nothing
+  // done) when the open is not one of those, or must be done again under the region.
+  bool OpenFileUnlocked(Entry* root_entry, const std::string_view path,
+                        FileDisposition creation_disposition, uint32_t desired_access,
+                        bool is_directory, bool is_non_directory, File** out_file,
+                        FileAction* out_action, X_STATUS* out_status, OpenFileEvent* event);
+  // The parent and the entry @p path names (either may be null), under the global critical
+  // region. False: no parent where the path needs one.
+  bool LookupForOpen(Entry* root_entry, const std::string_view path, Entry** out_parent,
+                     Entry** out_entry);
+  std::function<void(const OpenFileEvent&)> open_observer_;
+  std::function<void(std::string_view)> before_unlocked_host_open_;
+
   rex::thread::global_critical_region global_critical_region_;
   std::vector<std::unique_ptr<Device>> devices_;
   std::unordered_map<std::string, std::string> symlinks_;

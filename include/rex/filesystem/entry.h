@@ -81,7 +81,8 @@ enum FileAttributeFlags : uint32_t {
 // device unmounted under an open handle) finds `entry` null instead of reading a freed Entry.
 // `entry` is cleared, and read for a delete on close, under the global critical region; a File's
 // close lowers `open_files` under it too (File::~File), as VirtualFileSystem::OpenFile holds it
-// until its File has raised the count.
+// until its File has raised the count. `open_files` also counts the opens in progress whose host
+// part runs outside the region (Entry::PinOpen): a pending delete waits for them as for a File.
 struct EntryOpenState {
   std::atomic<uint32_t> open_files{0};
   Entry* entry = nullptr;
@@ -116,8 +117,21 @@ class Entry {
     auto global_lock = global_critical_region_.Acquire();
     delete_on_close_ = delete_on_close;
   }
-  // Files open on this entry now.
+  // Files open on this entry now (and opens in progress, PinOpen).
   uint32_t open_files() const { return open_state_->open_files.load(std::memory_order_acquire); }
+
+  // An open whose slow host part runs outside the global critical region
+  // (VirtualFileSystem::OpenFile): counted as a file open on the entry from here, so the last close
+  // of a file set for deletion leaves the entry (and its host file) alone until the open is done.
+  // Called under the global critical region. The state outlives the entry: `entry` turns null when
+  // the entry goes (an unmount, a delete by path).
+  std::shared_ptr<EntryOpenState> PinOpen() {
+    open_state_->open_files.fetch_add(1, std::memory_order_acq_rel);
+    return open_state_;
+  }
+  // The end of a PinOpen, or of a File: the count goes down, and a pending delete is carried out
+  // by the last one, under the global critical region (taken here).
+  static void ReleaseOpen(const std::shared_ptr<EntryOpenState>& state);
 
   bool is_read_only() const;
 

@@ -56,12 +56,27 @@ X_STATUS HostPathEntry::Open(uint32_t desired_access, File** out_file) {
     REXFS_ERROR("Attempting to open file for write access on read-only device");
     return X_STATUS_ACCESS_DENIED;
   }
-  auto file_handle = rex::filesystem::FileHandle::OpenExisting(
-      host_path_, desired_access, static_cast<HostPathDevice*>(device_)->allow_share_delete());
+  auto file_handle = OpenHostFile(host_path_, desired_access, allow_share_delete());
   if (!file_handle) {
     // TODO(benvanik): pick correct response.
     return X_STATUS_NO_SUCH_FILE;
   }
+  return OpenWithHostFile(desired_access, std::move(file_handle), out_file);
+}
+
+bool HostPathEntry::allow_share_delete() const {
+  return static_cast<const HostPathDevice*>(device_)->allow_share_delete();
+}
+
+std::unique_ptr<FileHandle> HostPathEntry::OpenHostFile(const std::filesystem::path& host_path,
+                                                        uint32_t desired_access,
+                                                        bool allow_share_delete) {
+  return rex::filesystem::FileHandle::OpenExisting(host_path, desired_access, allow_share_delete);
+}
+
+X_STATUS HostPathEntry::OpenWithHostFile(uint32_t desired_access,
+                                         std::unique_ptr<FileHandle> file_handle,
+                                         File** out_file) {
   *out_file = new HostPathFile(desired_access, this, std::move(file_handle));
   return X_STATUS_SUCCESS;
 }
