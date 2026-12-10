@@ -13,6 +13,8 @@
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
 #include <cstring>
+#include <exception>
+#include <random>
 
 #if REX_PLATFORM_MAC
 #include <sys/select.h>
@@ -231,10 +233,24 @@ u32 NetDll_XNetGetOpt_entry(u32 one, u32 option_id, mapped_void buffer_ptr,
 }
 
 u32 NetDll_XNetRandom_entry(u32 caller, mapped_void buffer_ptr, u32 length) {
-  // For now, constant values.
-  // This makes replicating things easier.
-  std::memset(buffer_ptr, 0xBB, length);
-
+  // Random bytes from the host OS's entropy source, as the console returns: titles take their
+  // shuffles, save IVs and ids from this call, so a constant fill made them the same every launch.
+  if (!buffer_ptr || !length) {
+    return 0;
+  }
+  auto* out = static_cast<uint8_t*>(buffer_ptr.host_address());
+  try {
+    std::random_device source;
+    for (u32 i = 0; i < length; i += 4) {
+      const uint32_t word = static_cast<uint32_t>(source());
+      const u32 count = length - i < 4 ? length - i : 4;
+      std::memcpy(out + i, &word, count);
+    }
+  } catch (const std::exception& e) {
+    // No entropy source on the host: the old constant fill, so the guest still gets its bytes.
+    REXKRNL_ERROR("NetDll_XNetRandom: no host random source ({})", e.what());
+    std::memset(out, 0xBB, length);
+  }
   return 0;
 }
 
