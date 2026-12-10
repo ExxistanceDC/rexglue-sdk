@@ -84,6 +84,13 @@ void set_current_thread_name(const std::string_view name) {
   set_thread_name_impl(GetCurrentThread(), name);
 }
 
+std::string LowerCurrentThreadPriority() {
+  if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)) {
+    return "below normal failed (error " + std::to_string(GetLastError()) + ")";
+  }
+  return "below normal";
+}
+
 void MaybeYield() {
   SwitchToThread();
   MemoryBarrier();

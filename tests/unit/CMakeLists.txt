@@ -31,6 +31,7 @@ add_executable(unit_tests
     audio/sdl_audio_driver_test.cpp
     audio/endpoint_watch_test.cpp
     audio/xma_loop_test.cpp
+    audio/thread_priority_test.cpp
     codegen/codegen_writer_test.cpp
     codegen/output_partition_test.cpp
     codegen/output_stamp_test.cpp

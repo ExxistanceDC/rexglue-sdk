@@ -105,6 +105,13 @@ void set_current_thread_id(uint32_t id);
 // Sets the current thread name.
 void set_current_thread_name(const std::string_view name);
 
+// Lowers the calling thread below the process's normal threads, for background work that must
+// give way to the game and its sound when the processor is busy (shader precompiling, loading):
+// Windows THREAD_PRIORITY_BELOW_NORMAL; Linux and macOS nice +5 for this thread, which any
+// process may do. Returns what was set, or why not, for the log. (A thread lowered this way is
+// not raised again: on Linux that would need privileges.)
+std::string LowerCurrentThreadPriority();
+
 // Yields the current thread to the scheduler. Maybe.
 void MaybeYield();
 

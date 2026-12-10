@@ -34,6 +34,7 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
 #if REX_PLATFORM_LINUX
 #include <linux/futex.h>
 #endif
+#include <sys/resource.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -1565,6 +1566,28 @@ void set_current_thread_name(const std::string_view name) {
   if (!android_pthread_getname_np_ && current_thread_) {
     current_thread_->condition().SetAndroidPreApi26Name(name);
   }
+#endif
+}
+
+std::string LowerCurrentThreadPriority() {
+#if REX_PLATFORM_LINUX
+  // Linux keeps a nice value per thread (setpriority with a thread id); raising it needs no
+  // privilege. Never lower one that is already higher.
+  constexpr int kBackgroundNice = 5;
+  const id_t tid = static_cast<id_t>(syscall(SYS_gettid));
+  errno = 0;
+  const int now = getpriority(PRIO_PROCESS, tid);
+  if (errno == 0 && now >= kBackgroundNice) {
+    return "nice " + std::to_string(now) + " (unchanged)";
+  }
+  if (setpriority(PRIO_PROCESS, tid, kBackgroundNice) != 0) {
+    return "nice " + std::to_string(kBackgroundNice) + " failed (errno " + std::to_string(errno) +
+           ")";
+  }
+  return "nice " + std::to_string(kBackgroundNice);
+#else
+  // macOS: setpriority would change the whole process.
+  return "unchanged (not supported on this platform)";
 #endif
 }
 

@@ -9,6 +9,7 @@
  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
  */
 
+#include <rex/audio/thread_priority.h>
 #include <rex/audio/xma/context.h>
 #include <rex/audio/xma/decoder.h>
 #include <rex/cvar.h>
@@ -138,6 +139,9 @@ X_STATUS XmaDecoder::Setup(system::KernelState* kernel_state) {
 }
 
 void XmaDecoder::WorkerThreadMain() {
+  // Above the title's normal threads (FM4ever): the decoded audio feeds the title's
+  // mixer, which must keep its 5.33 ms pace while loading threads fill the processor.
+  REXLOG_INFO("[audio] the XMA Decoder thread: {}", RaiseCurrentThreadForAudio());
   while (worker_running_) {
     // Okay, let's loop through XMA contexts to find ones we need to decode!
     bool did_work = false;

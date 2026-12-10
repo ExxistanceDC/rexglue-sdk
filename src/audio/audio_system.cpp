@@ -13,6 +13,7 @@
 #include <rex/audio/audio_driver.h>
 #include <rex/audio/audio_system.h>
 #include <rex/audio/flags.h>
+#include <rex/audio/thread_priority.h>
 #include <rex/audio/xma/decoder.h>
 #include <rex/dbg.h>
 #include <rex/logging.h>
@@ -110,6 +111,10 @@ X_STATUS AudioSystem::Setup(system::KernelState* kernel_state) {
 }
 
 void AudioSystem::WorkerThreadMain() {
+  // Above the title's normal threads (FM4ever): this thread runs the title's
+  // render-driver callback, which hands its mixer's next block to the host queue.
+  REXLOG_INFO("[audio] the Audio Worker thread: {}", RaiseCurrentThreadForAudio());
+
   // Initialize driver and ringbuffer.
   Initialize();
 
