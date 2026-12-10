@@ -850,7 +850,7 @@ void DxbcShaderTranslator::StartTranslation() {
     // override it.
     a_.OpMov(dxbc::Dest::R(system_temp_point_size_edge_flag_kill_vertex_, 0b0001),
              dxbc::Src::LF(-1.0f));
-    if (current_shader().position_zw_dp4().found) {
+    if (current_shader().position_zw_dp4().found || current_shader().position_zw_chain().found) {
       system_temp_precise_depth_ = PushSystemTemp(0b0011);
     }
   } else if (is_pixel_shader()) {
@@ -1060,7 +1060,7 @@ void DxbcShaderTranslator::CompleteVertexOrDomainShader() {
            dxbc::Src::R(system_temp_position_, dxbc::Src::kWWWW),
            dxbc::Src::R(system_temp_position_));
 
-  // Precise reversed depth (Shader::position_zw_dp4). Host z = ndc_scale.z * z + ndc_offset.z * w,
+  // Precise reversed depth (Shader::position_zw_dp4 / position_zw_chain). Host z = ndc_scale.z * z + ndc_offset.z * w,
   // which for ndc_scale.z == -ndc_offset.z (a viewport turning depth around) is
   // ndc_offset.z * (w - z): taken from the W - Z computed from the difference of the projection
   // rows when the pair ran and nothing changed Z or W since - W is W (kSysFlag_WNotReciprocal),

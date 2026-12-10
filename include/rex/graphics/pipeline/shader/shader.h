@@ -931,6 +931,45 @@ class Shader {
   };
   const PositionZWDp4& position_zw_dp4() const { return position_zw_dp4_; }
 
+  // The same for a vertex shader whose position is written by a chain of unpredicated `mul` /
+  // `mad`s, each a scalar register component times an absolute float constant (a column of the
+  // matrix), plus the chain's previous value or, at its start, a constant - the transform the XNA
+  // compiler writes for `mul(float4(p, 1), M)` (other instructions may come between that leave the
+  // chain's register alone; no fetch or control flow may):
+  //   mad r0, r1.zzzz, c2, c3 / mad r0, r1.yyyy, c1.xzyw, r0.xzyw / mad oPos, r1.xxxx, c0, r0.xzyw
+  // so that Z = sum(s_i * cz_i) + kz and W = sum(s_i * cw_i) + kw with the same scalars in the same
+  // order (moves of the chain - `max r0, r1, r1` - followed). W - Z is then taken as
+  // sum(s_i * (cw_i - cz_i)) + (kw - kz), each term added at its own instruction, in the chain's
+  // order. A depth pre-pass and a colour pass drawn with different shaders of this form (a GEQUAL /
+  // EQUAL test of one against the other) get the same depth from the same operands, without the
+  // cancellation of W - Z that turns a one-unit difference in either product into many units of
+  // depth.
+  struct PositionZWChain {
+    static constexpr uint32_t kMaxTerms = 4;
+    struct Term {
+      // Instruction address of the `mul` / `mad` that brings the term in.
+      uint32_t address = UINT32_MAX;
+      // The scalar: a temporary register and its component (0-3).
+      uint32_t register_index = 0;
+      uint32_t register_component = 0;
+      // The absolute float constant and its components giving Z's and W's coefficient (0-3).
+      uint32_t constant_index = 0;
+      uint32_t z_component = 0;
+      uint32_t w_component = 0;
+    };
+    bool found = false;
+    // Instruction address of the chain's last instruction (the position write).
+    uint32_t last_address = UINT32_MAX;
+    uint32_t term_count = 0;
+    Term terms[kMaxTerms];
+    // The added constant (kz, kw), if the chain started with one.
+    bool has_constant = false;
+    uint32_t constant_index = 0;
+    uint32_t constant_z_component = 0;
+    uint32_t constant_w_component = 0;
+  };
+  const PositionZWChain& position_zw_chain() const { return position_zw_chain_; }
+
   // True if the shader has any texture-related instructions (any fetch
   // instructions other than vertex fetch) writing any non-constant components.
   bool uses_texture_fetch_instruction_results() const {
@@ -1045,6 +1084,27 @@ class Shader {
   uint32_t position_zw_writes_ = 0;
   uint32_t position_zw_pairs_ = 0;
 
+  PositionZWChain position_zw_chain_;
+  // Analysis of position_zw_chain_: chains found ending in a position write, and, during
+  // AnalyzeUcode only, the chain value of each temporary register component (its terms so far; a
+  // term's z_component is the constant's component, w_component unused).
+  uint32_t position_zw_chains_ = 0;
+  struct PositionChainValue {
+    bool valid = false;
+    uint32_t term_count = 0;
+    PositionZWChain::Term terms[PositionZWChain::kMaxTerms];
+    bool has_constant = false;
+    uint32_t constant_index = 0;
+    uint32_t constant_component = 0;
+  };
+  static constexpr uint32_t kPositionChainRegisters = 128;
+  std::vector<PositionChainValue> position_chain_values_;
+  // Whether the exec just gathered was unconditional (a chain may run on into the next one).
+  bool position_chain_exec_unconditional_ = false;
+  // position_chain_values_: every value forgotten; the register's components in `mask` forgotten.
+  void ResetPositionChains();
+  void ForgetPositionChainRegister(uint32_t register_index, uint32_t mask);
+
   // Memory export eM write info for each control flow instruction, if there are
   // any eM writes in the shader.
   std::vector<ControlFlowMemExportInfo> cf_memexport_info_;
@@ -1078,6 +1138,10 @@ class Shader {
   // (nullptr when there is none or a fetch came between).
   void GatherPositionZWDp4(const ParsedAluInstruction& instr, uint32_t address,
                            const ParsedAluInstruction* previous);
+  // position_zw_chain_: each vertex shader ALU instruction in program order. A fetch, a control
+  // flow instruction other than an exec, alloc or nop, a jump target, or an exec that is not
+  // unconditional (or follows one that was not) ends the chain being followed.
+  void GatherPositionZWChain(const ParsedAluInstruction& instr, uint32_t address);
   void GatherOperandInformation(const InstructionOperand& operand);
   void GatherFetchResultInformation(const InstructionResult& result);
   void GatherAluResultInformation(const InstructionResult& result, uint32_t exec_cf_index);

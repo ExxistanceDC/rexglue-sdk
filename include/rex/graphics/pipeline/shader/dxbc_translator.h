@@ -877,6 +877,10 @@ class DxbcShaderTranslator : public ShaderTranslator {
   // Shader::position_zw_dp4: at the pair's second `dp4`, W - Z from the difference of the rows
   // into system_temp_precise_depth_.x, and .y = 1 (it was computed this invocation).
   void StorePrecisePositionDepth(const ParsedAluInstruction& instr);
+  // Shader::position_zw_chain: at each instruction bringing in a term, the term's share of W - Z
+  // (from the differences of the coefficients) into system_temp_precise_depth_.x; at the chain's
+  // position write, .y = 1. Nothing at other instructions.
+  void StorePrecisePositionDepthChain(uint32_t address);
   // For RTV, adds the sample to coverage_temp.coverage_temp_component if it
   // passes alpha to mask (or, if initialize == true (for the first sample
   // tested), overwrites the output to initialize it).

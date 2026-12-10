@@ -93,6 +93,9 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer) {
 
   // Disassemble and gather information.
   ucode_disasm_buffer.Reset();
+  if (type() == xenos::ShaderType::kVertex) {
+    position_chain_values_.assign(kPositionChainRegisters * 4, PositionChainValue());
+  }
   VertexFetchInstruction previous_vfetch_full;
   std::memset(&previous_vfetch_full, 0, sizeof(previous_vfetch_full));
   uint32_t unique_texture_bindings = 0;
@@ -103,11 +106,27 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer) {
       uint32_t cf_index = i * 2 + j;
       if (label_addresses_.find(cf_index) != label_addresses_.end()) {
         ucode_disasm_buffer.AppendFormat("                label L{}\n", cf_index);
+        // position_zw_chain_: reachable from elsewhere, so no chain runs on into it.
+        ResetPositionChains();
+        position_chain_exec_unconditional_ = false;
       }
       ucode_disasm_buffer.AppendFormat("/* {:4d}.{} */ ", i, j);
 
       const ControlFlowInstruction& cf = cf_ab[j];
       uint32_t bool_constant_index = UINT32_MAX;
+      switch (cf.opcode()) {
+        case ControlFlowOpcode::kLoopStart:
+        case ControlFlowOpcode::kLoopEnd:
+        case ControlFlowOpcode::kCondCall:
+        case ControlFlowOpcode::kReturn:
+        case ControlFlowOpcode::kCondJmp:
+          // position_zw_chain_: control flow ends the chains being followed.
+          ResetPositionChains();
+          position_chain_exec_unconditional_ = false;
+          break;
+        default:
+          break;
+      }
       switch (cf.opcode()) {
         case ControlFlowOpcode::kNop:
           ucode_disasm_buffer.Append("      cnop\n");
@@ -188,10 +207,15 @@ void Shader::AnalyzeUcode(string::StringBuffer& ucode_disasm_buffer) {
   }
   ucode_disassembly_ = ucode_disasm_buffer.to_string();
 
-  // position_zw_dp4_ holds only when the pair is the shader's only writer of position Z and W.
+  // position_zw_dp4_ holds only when the pair is the shader's only writer of position Z and W,
+  // position_zw_chain_ only when the chain's last instruction is.
   if (position_zw_pairs_ != 1 || position_zw_writes_ != 2) {
     position_zw_dp4_ = PositionZWDp4();
   }
+  if (position_zw_chains_ != 1 || position_zw_writes_ != 1) {
+    position_zw_chain_ = PositionZWChain();
+  }
+  std::vector<PositionChainValue>().swap(position_chain_values_);
 
   if (constant_register_map_.float_dynamic_addressing) {
     // All potentially can be referenced.
@@ -355,6 +379,12 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
   // position_zw_dp4_: the ALU instruction before, within this exec.
   ParsedAluInstruction previous_alu;
   bool previous_alu_valid = false;
+  // position_zw_chain_: a chain runs on only from one unconditional exec into another.
+  bool exec_unconditional = instr.type == ParsedExecInstruction::Type::kUnconditional;
+  if (!exec_unconditional || !position_chain_exec_unconditional_) {
+    ResetPositionChains();
+  }
+  position_chain_exec_unconditional_ = exec_unconditional;
   for (uint32_t instr_offset = instr.instruction_address;
        instr_offset < instr.instruction_address + instr.instruction_count &&
        (instr_offset + 1) * 3 <= ucode_data_.size();
@@ -373,6 +403,7 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
                                       ucode_disasm_buffer);
       }
       previous_alu_valid = false;
+      ResetPositionChains();
     } else {
       auto& op = *reinterpret_cast<const AluInstruction*>(op_ptr);
       GatherAluInstructionInformation(op, instr.dword_index, ucode_disasm_buffer);
@@ -380,6 +411,7 @@ void Shader::GatherExecInformation(const ParsedExecInstruction& instr,
         ParsedAluInstruction alu;
         ParseAluInstruction(op, type(), alu);
         GatherPositionZWDp4(alu, instr_offset, previous_alu_valid ? &previous_alu : nullptr);
+        GatherPositionZWChain(alu, instr_offset);
         previous_alu = alu;
         previous_alu_valid = true;
       }
@@ -466,6 +498,225 @@ void Shader::GatherPositionZWDp4(const ParsedAluInstruction& instr, uint32_t add
   position_zw_dp4_.constant_operand = constant_operand;
   position_zw_dp4_.z_constant = component == 2 ? constant : previous_constant;
   position_zw_dp4_.w_constant = component == 3 ? constant : previous_constant;
+}
+
+namespace {
+// A source component (0-3) of a swizzle entry, or UINT32_MAX for the constant 0 / 1.
+uint32_t PositionChainComponent(SwizzleSource source) {
+  return source >= SwizzleSource::kX && source <= SwizzleSource::kW
+             ? uint32_t(source) - uint32_t(SwizzleSource::kX)
+             : UINT32_MAX;
+}
+
+// An operand read as it is: absolute addressing, no negation or absolute value.
+bool PositionChainPlainOperand(const InstructionOperand& operand) {
+  return operand.storage_addressing_mode == InstructionStorageAddressingMode::kAbsolute &&
+         !operand.is_negated && !operand.is_absolute_value;
+}
+}  // namespace
+
+void Shader::ResetPositionChains() {
+  for (PositionChainValue& value : position_chain_values_) {
+    value.valid = false;
+  }
+}
+
+void Shader::ForgetPositionChainRegister(uint32_t register_index, uint32_t mask) {
+  if (position_chain_values_.empty()) {
+    return;
+  }
+  if (register_index >= kPositionChainRegisters) {
+    ResetPositionChains();
+    return;
+  }
+  for (uint32_t i = 0; i < 4; ++i) {
+    if (mask & (1 << i)) {
+      position_chain_values_[register_index * 4 + i].valid = false;
+    }
+  }
+}
+
+void Shader::GatherPositionZWChain(const ParsedAluInstruction& instr, uint32_t address) {
+  if (position_chain_values_.empty()) {
+    return;
+  }
+  const InstructionResult& result = instr.vector_and_constant_result;
+  // What an instruction that is not a step does: its register writes forget what they overwrite.
+  auto forget_writes = [&]() {
+    for (const InstructionResult* written : {&result, &instr.scalar_result}) {
+      if (written->storage_target != InstructionStorageTarget::kRegister ||
+          !written->GetUsedWriteMask()) {
+        continue;
+      }
+      if (written->storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute) {
+        ResetPositionChains();
+        return;
+      }
+      ForgetPositionChainRegister(written->storage_index, written->GetUsedWriteMask());
+    }
+  };
+
+  // A step: an unpredicated, unclamped `mul` or `mad` with no scalar result, into a temporary
+  // register or the position - or a move of a chain (`max r0, r1, r1`, the XNA compiler's `mov`,
+  // as before a position write: the translation copies the components bit for bit).
+  bool is_mad = instr.vector_opcode == ucode::AluVectorOpcode::kMad;
+  uint32_t used_components = result.GetUsedResultComponents();
+  const InstructionOperand& source = instr.vector_operands[0];
+  bool is_move = (instr.vector_opcode == ucode::AluVectorOpcode::kMax ||
+                  instr.vector_opcode == ucode::AluVectorOpcode::kMin) &&
+                 (source.GetIdenticalComponents(instr.vector_operands[1]) & used_components) ==
+                     used_components &&
+                 source.storage_source == InstructionStorageSource::kRegister &&
+                 PositionChainPlainOperand(source) && source.storage_index < kPositionChainRegisters;
+  if ((!is_mad && !is_move && instr.vector_opcode != ucode::AluVectorOpcode::kMul) ||
+      instr.is_predicated || result.is_clamped || instr.scalar_result.GetUsedWriteMask() ||
+      !used_components ||
+      result.storage_addressing_mode != InstructionStorageAddressingMode::kAbsolute ||
+      (result.storage_target != InstructionStorageTarget::kRegister &&
+       result.storage_target != InstructionStorageTarget::kPosition)) {
+    forget_writes();
+    return;
+  }
+
+  // The new value of each used source component, from the values before the instruction.
+  PositionChainValue computed[4];
+  if (is_move) {
+    for (uint32_t i = 0; i < 4; ++i) {
+      uint32_t component = PositionChainComponent(source.GetComponent(i));
+      if ((used_components & (1 << i)) && component != UINT32_MAX) {
+        computed[i] = position_chain_values_[source.storage_index * 4 + component];
+      }
+    }
+  } else {
+    // One multiplicand a temporary register's single component (the same for every used
+    // component), the other an absolute float constant; the addend of a `mad` a constant (a chain
+    // starts) or a temporary register holding a chain (it goes on).
+    uint32_t constant_operand = UINT32_MAX;
+    for (uint32_t i = 0; i < 2; ++i) {
+      if (instr.vector_operands[i].storage_source == InstructionStorageSource::kConstantFloat &&
+          instr.vector_operands[i ^ 1].storage_source == InstructionStorageSource::kRegister) {
+        constant_operand = i;
+      }
+    }
+    bool step = constant_operand != UINT32_MAX;
+    const InstructionOperand& constant = instr.vector_operands[step ? constant_operand : 0];
+    const InstructionOperand& scalar = instr.vector_operands[step ? constant_operand ^ 1 : 1];
+    const InstructionOperand& addend = instr.vector_operands[2];
+    step = step && PositionChainPlainOperand(constant) && PositionChainPlainOperand(scalar) &&
+           (!is_mad ||
+            (PositionChainPlainOperand(addend) &&
+             (addend.storage_source == InstructionStorageSource::kConstantFloat ||
+              (addend.storage_source == InstructionStorageSource::kRegister &&
+               addend.storage_index < kPositionChainRegisters))));
+    uint32_t scalar_component = UINT32_MAX;
+    for (uint32_t i = 0; step && i < 4; ++i) {
+      if (!(used_components & (1 << i))) {
+        continue;
+      }
+      uint32_t component = PositionChainComponent(scalar.GetComponent(i));
+      if (component == UINT32_MAX ||
+          (scalar_component != UINT32_MAX && component != scalar_component)) {
+        step = false;
+      }
+      scalar_component = component;
+    }
+    if (!step) {
+      forget_writes();
+      return;
+    }
+    bool continues = is_mad && addend.storage_source == InstructionStorageSource::kRegister;
+    for (uint32_t i = 0; i < 4; ++i) {
+      if (!(used_components & (1 << i))) {
+        continue;
+      }
+      PositionChainValue& value = computed[i];
+      if (continues) {
+        uint32_t component = PositionChainComponent(addend.GetComponent(i));
+        if (component == UINT32_MAX) {
+          continue;
+        }
+        value = position_chain_values_[addend.storage_index * 4 + component];
+      } else {
+        value.valid = true;
+        if (is_mad) {
+          value.has_constant = true;
+          value.constant_index = addend.storage_index;
+          value.constant_component = PositionChainComponent(addend.GetComponent(i));
+          value.valid = value.constant_component != UINT32_MAX;
+        }
+      }
+      uint32_t constant_component = PositionChainComponent(constant.GetComponent(i));
+      if (!value.valid || value.term_count >= PositionZWChain::kMaxTerms ||
+          constant_component == UINT32_MAX) {
+        value.valid = false;
+        continue;
+      }
+      PositionZWChain::Term& term = value.terms[value.term_count++];
+      term.address = address;
+      term.register_index = scalar.storage_index;
+      term.register_component = scalar_component;
+      term.constant_index = constant.storage_index;
+      term.z_component = constant_component;
+      term.w_component = 0;
+    }
+  }
+  // The written components (through the result's swizzle).
+  PositionChainValue written[4];
+  uint32_t write_mask = result.GetUsedWriteMask();
+  for (uint32_t i = 0; i < 4; ++i) {
+    if (write_mask & (1 << i)) {
+      uint32_t component = PositionChainComponent(result.components[i]);
+      if (component != UINT32_MAX) {
+        written[i] = computed[component];
+      }
+    }
+  }
+
+  if (result.storage_target == InstructionStorageTarget::kRegister) {
+    if (result.storage_index >= kPositionChainRegisters) {
+      ResetPositionChains();
+      return;
+    }
+    for (uint32_t i = 0; i < 4; ++i) {
+      if (write_mask & (1 << i)) {
+        position_chain_values_[result.storage_index * 4 + i] = written[i];
+      }
+    }
+    return;
+  }
+
+  // The position: Z and W written, with the same terms (scalar, constant register, instruction) in
+  // the same order.
+  if ((write_mask & 0b1100) != 0b1100) {
+    return;
+  }
+  const PositionChainValue& z = written[2];
+  const PositionChainValue& w = written[3];
+  if (!z.valid || !w.valid || z.term_count != w.term_count || z.has_constant != w.has_constant ||
+      (z.has_constant && z.constant_index != w.constant_index)) {
+    return;
+  }
+  PositionZWChain chain;
+  chain.found = true;
+  chain.last_address = address;
+  chain.term_count = z.term_count;
+  for (uint32_t i = 0; i < z.term_count; ++i) {
+    const PositionZWChain::Term& z_term = z.terms[i];
+    const PositionZWChain::Term& w_term = w.terms[i];
+    if (z_term.address != w_term.address || z_term.register_index != w_term.register_index ||
+        z_term.register_component != w_term.register_component ||
+        z_term.constant_index != w_term.constant_index) {
+      return;
+    }
+    chain.terms[i] = z_term;
+    chain.terms[i].w_component = w_term.z_component;
+  }
+  chain.has_constant = z.has_constant;
+  chain.constant_index = z.constant_index;
+  chain.constant_z_component = z.constant_component;
+  chain.constant_w_component = w.constant_component;
+  ++position_zw_chains_;
+  position_zw_chain_ = chain;
 }
 
 void Shader::GatherVertexFetchInformation(const VertexFetchInstruction& op,

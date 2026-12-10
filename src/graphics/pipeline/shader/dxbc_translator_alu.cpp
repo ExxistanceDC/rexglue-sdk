@@ -949,6 +949,76 @@ void DxbcShaderTranslator::StorePrecisePositionDepth(const ParsedAluInstruction&
   PopSystemTemp(1 + operand_temps);
 }
 
+void DxbcShaderTranslator::StorePrecisePositionDepthChain(uint32_t address) {
+  const Shader::PositionZWChain& chain = current_shader().position_zw_chain();
+  // W - Z = sum(s_i * (cw_i - cz_i)) + (kw - kz), accumulated in the chain's own order (the
+  // constant first, then each term added at the instruction that brings it in, reading its scalar
+  // as that instruction does) with separate multiplies and adds: each coefficient's difference is
+  // exact where the two are within a factor of 2 of each other, so the rounding left is the same
+  // in every shader with the same chain on the same operands.
+  bool chain_instruction = address == chain.last_address;
+  for (uint32_t i = 0; i < chain.term_count; ++i) {
+    chain_instruction |= chain.terms[i].address == address;
+  }
+  if (!chain.found || !chain_instruction) {
+    return;
+  }
+  dxbc::Dest sum_dest(dxbc::Dest::R(system_temp_precise_depth_, 0b0001));
+  dxbc::Src sum(dxbc::Src::R(system_temp_precise_depth_, dxbc::Src::kXXXX));
+  uint32_t product_temp = PushSystemTemp();
+  dxbc::Dest product_dest(dxbc::Dest::R(product_temp, 0b0001));
+  dxbc::Src product(dxbc::Src::R(product_temp, dxbc::Src::kXXXX));
+  InstructionOperand constant_operand;
+  constant_operand.storage_source = InstructionStorageSource::kConstantFloat;
+  InstructionOperand register_operand;
+  register_operand.storage_source = InstructionStorageSource::kRegister;
+  for (uint32_t i = 0; i < chain.term_count; ++i) {
+    const Shader::PositionZWChain::Term& term = chain.terms[i];
+    if (term.address != address) {
+      continue;
+    }
+    bool sum_started = i != 0;
+    if (i == 0 && chain.has_constant) {
+      constant_operand.storage_index = chain.constant_index;
+      bool temp_pushed = false;
+      dxbc::Src constant = LoadOperand(
+          constant_operand,
+          (UINT32_C(1) << chain.constant_z_component) | (UINT32_C(1) << chain.constant_w_component),
+          temp_pushed);
+      a_.OpAdd(sum_dest, constant.SelectFromSwizzled(chain.constant_w_component),
+               -constant.SelectFromSwizzled(chain.constant_z_component));
+      PopSystemTemp(uint32_t(temp_pushed));
+      sum_started = true;
+    }
+    constant_operand.storage_index = term.constant_index;
+    register_operand.storage_index = term.register_index;
+    uint32_t operand_temps = 0;
+    bool temp_pushed = false;
+    dxbc::Src constant = LoadOperand(
+        constant_operand, (UINT32_C(1) << term.z_component) | (UINT32_C(1) << term.w_component),
+        temp_pushed);
+    operand_temps += uint32_t(temp_pushed);
+    dxbc::Src scalar =
+        LoadOperand(register_operand, UINT32_C(1) << term.register_component, temp_pushed);
+    operand_temps += uint32_t(temp_pushed);
+    a_.OpAdd(product_dest, constant.SelectFromSwizzled(term.w_component),
+             -constant.SelectFromSwizzled(term.z_component));
+    a_.OpMul(sum_started ? product_dest : sum_dest,
+             scalar.SelectFromSwizzled(term.register_component), product);
+    if (sum_started) {
+      a_.OpAdd(sum_dest, product, sum);
+    }
+    // Release the operand temporaries.
+    PopSystemTemp(operand_temps);
+  }
+  // At the position write: the sum is complete.
+  if (address == chain.last_address) {
+    a_.OpMov(dxbc::Dest::R(system_temp_precise_depth_, 0b0010), dxbc::Src::LU(UINT32_MAX));
+  }
+  // Release product_temp.
+  PopSystemTemp();
+}
+
 void DxbcShaderTranslator::ProcessAluInstruction(const ParsedAluInstruction& instr,
                                                  uint8_t memexport_eM_potentially_written_before) {
   if (instr.IsNop()) {
@@ -973,9 +1043,12 @@ void DxbcShaderTranslator::ProcessAluInstruction(const ParsedAluInstruction& ins
                             predicate_written_scalar);
 
   // Before the results are stored: the operands as the instruction read them.
-  if (system_temp_precise_depth_ != UINT32_MAX &&
-      current_alu_instruction_address() == current_shader().position_zw_dp4().second_address) {
-    StorePrecisePositionDepth(instr);
+  if (system_temp_precise_depth_ != UINT32_MAX) {
+    if (current_alu_instruction_address() == current_shader().position_zw_dp4().second_address) {
+      StorePrecisePositionDepth(instr);
+    } else {
+      StorePrecisePositionDepthChain(current_alu_instruction_address());
+    }
   }
 
   StoreResult(instr.vector_and_constant_result,
