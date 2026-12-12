@@ -121,19 +121,36 @@ class FaultCount {
     s.total_ns += ns;
     if (ns > s.max_ns) s.max_ns = ns;
     s.host_queries += host_query_ ? 1 : 0;
+    s.host_query_ns += host_query_ns_;
     s.cleared += cleared_ ? 1 : 0;
+    s.records_protected += records_protected_ ? 1 : 0;
+    s.query_mismatches += mismatch_ ? 1 : 0;
   }
-  void HostQuery() { host_query_ = true; }
+  bool on() const { return counters_ != nullptr; }
+  void HostQuery(uint64_t ns) {
+    host_query_ = true;
+    host_query_ns_ = ns;
+  }
   void Cleared() { cleared_ = true; }
+  void RecordsProtected() { records_protected_ = true; }
+  void Mismatch() { mismatch_ = true; }
 
  private:
   FaultCounters* counters_;
   FaultKey key_{};
-  uint64_t start_ns_ = 0;
-  bool host_query_ = false, cleared_ = false;
+  uint64_t start_ns_ = 0, host_query_ns_ = 0;
+  bool host_query_ = false, cleared_ = false, records_protected_ = false, mismatch_ = false;
 };
 
+std::atomic<WatchQueryMode> g_watch_query_mode{WatchQueryMode::kRecords};
+
 }  // namespace
+
+void SetWatchQueryMode(WatchQueryMode mode) {
+  g_watch_query_mode.store(mode, std::memory_order_relaxed);
+}
+
+WatchQueryMode GetWatchQueryMode() { return g_watch_query_mode.load(std::memory_order_relaxed); }
 
 void EnableWriteFaultStats(std::vector<std::pair<uintptr_t, uintptr_t>> guest_code) {
   if (g_fault_counters.load(std::memory_order_acquire)) return;
@@ -557,18 +574,28 @@ bool MMIOHandler::ExceptionCallback(arch::Exception* ex) {
     // The memory system's records first (cheap); only where they say the watch is gone, or do not
     // know the page, the host's own answer (on Linux a read of /proc/self/maps, milliseconds with
     // the guest's many protected runs - once per write-watch fault it held this lock long enough to
-    // stall every guest thread and the GPU thread on the Steam Deck).
+    // stall every guest thread and the GPU thread on the Steam Deck; on Windows a VirtualQuery system
+    // call, made for every fault before). The records answer only for the watches (Memory's
+    // WatchQueryThunk), which are set and cleared together with the host protection under this
+    // lock, so a page they call watched still faults: WatchQueryMode::kVerify checks that against
+    // the host on every fault.
+    const WatchQueryMode mode = g_watch_query_mode.load(std::memory_order_relaxed);
     bool still_protected = false;
-    if (!watch_query_ ||
-        !watch_query_(watch_query_context_, fault_host_address, is_write, &still_protected) ||
-        !still_protected) {
+    const bool records_protected =
+        mode != WatchQueryMode::kHost && watch_query_ &&
+        watch_query_(watch_query_context_, fault_host_address, is_write, &still_protected) &&
+        still_protected;
+    if (records_protected) count.RecordsProtected();
+    if (!records_protected || mode == WatchQueryMode::kVerify) {
       memory::PageAccess cur_access;
       size_t page_length = memory::page_size();
-      count.HostQuery();
+      const uint64_t query_start_ns = count.on() ? NowNs() : 0;
       memory::QueryProtect(fault_host_address, page_length, cur_access);
+      count.HostQuery(count.on() ? NowNs() - query_start_ns : 0);
       if (cur_access != memory::PageAccess::kNoAccess &&
           (!is_write || cur_access != memory::PageAccess::kReadOnly)) {
         // Another thread has cleared this watch. Abort.
+        if (records_protected) count.Mismatch();
         count.Cleared();
         return true;
       }

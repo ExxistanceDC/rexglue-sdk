@@ -340,6 +340,11 @@ class PhysicalHeap : public BaseHeap {
   // The host access of the page holding guest virtual address irtual_address of this view, as the
   // heap's records say (its guest protection, write and read watches).
   rex::memory::PageAccess ExpectedHostAccess(uint32_t virtual_address) const;
+  // Whether the page holding guest virtual address virtual_address of this view carries a watch that
+  // makes the access fault, as the heap's records say: a read watch (any access) or, for a write, a
+  // write watch. The guest's own protection is not counted (global critical region held for an
+  // exact answer).
+  bool WatchFaults(uint32_t virtual_address, bool is_write) const;
 
  protected:
 

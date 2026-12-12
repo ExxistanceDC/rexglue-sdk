@@ -238,10 +238,10 @@ bool Memory::Initialize() {
     return false;
   }
   REXSYS_DEBUG("Installed MMIO handler for physical address translation");
-#if REX_PLATFORM_LINUX
-  // Linux only: elsewhere the host's own query is cheap (VirtualQuery, mach_vm_region).
+  // A fault's race check asks the heap's records first (runtime::WatchQueryMode): on Linux the host's
+  // query reads /proc/self/maps; on Windows it is a VirtualQuery system call per fault, both while
+  // holding the global critical region.
   mmio_handler_->SetWatchQuery(WatchQueryThunk, this);
-#endif
 
   // ?
   uint32_t unk_phys_alloc;
@@ -667,10 +667,13 @@ bool Memory::WatchQueryThunk(void* context, void* host_address, bool is_write,
   if (!heap || heap->heap_type() != memory::HeapType::kGuestPhysical) {
     return false;
   }
-  const rex::memory::PageAccess access =
-      static_cast<const PhysicalHeap*>(heap)->ExpectedHostAccess(virtual_address);
-  *still_protected = access == rex::memory::PageAccess::kNoAccess ||
-                     (is_write && access == rex::memory::PageAccess::kReadOnly);
+  // Only the watches count as "still protected": a page the callback is sure to handle (its watch
+  // fires, or its data is provided). A page the guest's own protection keeps from this access is
+  // left to the host's answer, as before: the large-page views change the host protection before
+  // their page table without this lock (BaseHeap::Protect), so a guest racing its own protection
+  // change could otherwise reach the callback with an access that no longer faults.
+  *still_protected =
+      static_cast<const PhysicalHeap*>(heap)->WatchFaults(virtual_address, is_write);
   return true;
 }
 
@@ -2520,6 +2523,17 @@ rex::memory::PageAccess PhysicalHeap::ExpectedHostAccess(uint32_t virtual_addres
     return rex::memory::PageAccess::kNoAccess;
   }
   return UnwatchedHostPageAccess(host_page_number);
+}
+
+bool PhysicalHeap::WatchFaults(uint32_t virtual_address, bool is_write) const {
+  if (virtual_address < heap_base_ || virtual_address - heap_base_ >= heap_size_) {
+    return false;
+  }
+  // Host pages counted as EnableAccessCallbacks counts them.
+  const uint32_t host_page_number =
+      (virtual_address - heap_base_ + host_address_offset()) / system_page_size_;
+  return IsHostPageReadWatched(host_page_number) ||
+         (is_write && IsHostPageWriteWatched(host_page_number));
 }
 
 rex::memory::PageAccess PhysicalHeap::UnwatchedHostPageAccess(uint32_t host_page_number) const {

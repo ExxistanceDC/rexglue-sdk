@@ -3,6 +3,7 @@
 add_executable(unit_tests
     test_memory.cpp
     memory/heap_allocation_test.cpp
+    memory/fault_watch_test.cpp
     kernel/object_table_test.cpp
     kernel/xekeys_test.cpp
     kernel/xnet_random_test.cpp

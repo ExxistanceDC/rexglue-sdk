@@ -47,7 +47,14 @@ struct WriteFaultStats {
   const void* caller = nullptr;
   uint64_t count = 0, total_ns = 0, max_ns = 0;  // time in the handler
   uint64_t host_queries = 0;  // faults that asked the host for the page's protection
+  uint64_t host_query_ns = 0;  // time in those queries (under the global critical region)
   uint64_t cleared = 0;       // faults whose watch another thread had cleared meanwhile
+  // Faults the memory system's records answered "still protected" (in WatchQueryMode::kRecords the
+  // host is then not asked).
+  uint64_t records_protected = 0;
+  // WatchQueryMode::kVerify: faults the records called still protected that the host called
+  // accessible (the records would have sent a cleared watch to the access violation callback).
+  uint64_t query_mismatches = 0;
 };
 // `guest_code`: the address ranges [first, end) of the recompiled guest code's modules.
 void EnableWriteFaultStats(std::vector<std::pair<uintptr_t, uintptr_t>> guest_code);
@@ -56,6 +63,20 @@ void SetWriteFaultGuestCode(std::vector<std::pair<uintptr_t, uintptr_t>> guest_c
 bool WriteFaultStatsEnabled();
 // The counters since the previous call (or since they were switched on); they start again.
 std::vector<WriteFaultStats> TakeWriteFaultStats();
+
+// How a fault on a watched page checks, under the global critical region, that the watch it hit is
+// still there (another thread may have cleared it between the fault and the lock):
+//   kRecords  the memory system's records first (MMIOHandler::SetWatchQuery: the write and read
+//             watches of the guest physical views); the host's query only where they say the watch
+//             is gone or do not know the page. The default, on every platform.
+//   kHost     the host's query on every fault (VirtualQuery, mach_vm_region, /proc/self/maps), as
+//             Windows and macOS did before; for comparisons.
+//   kVerify   both on every fault, the host's answer decides (as kHost); a fault the records call
+//             still protected and the host accessible is counted (WriteFaultStats::query_mismatches).
+// Any thread, any time; read once per fault.
+enum class WatchQueryMode : uint8_t { kRecords, kHost, kVerify };
+void SetWatchQueryMode(WatchQueryMode mode);
+WatchQueryMode GetWatchQueryMode();
 
 struct MMIORange {
   uint32_t address;
@@ -88,8 +109,9 @@ class MMIOHandler {
   static MMIOHandler* global_handler();
 
   // Whether the page at host_address still has the protection that makes this access fault, as the
-  // memory system's own records say (false: not known there). Linux has no cheap query of a page's
-  // protection (QueryProtect reads /proc/self/maps), so a fault's race check asks this first.
+  // memory system's own records say (false: not known there). A fault's race check asks this first
+  // (WatchQueryMode): the host's own query is slow on Linux (QueryProtect reads /proc/self/maps) and
+  // a system call elsewhere, both made while holding the global critical region.
   typedef bool (*WatchQuery)(void* context, void* host_address, bool is_write, bool* still_protected);
   void SetWatchQuery(WatchQuery query, void* context) {
     watch_query_ = query;
