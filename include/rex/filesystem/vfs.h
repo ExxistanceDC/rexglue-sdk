@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <rex/filesystem/device.h>
@@ -54,6 +55,9 @@ struct AttributeQueryEvent {
   bool from_cache = false;  // answered from the cache (kOn)
   bool verified = false;    // kVerify: a kept answer was compared with the resolved one
   bool mismatch = false;    // ... and they differed
+  // The kept answer was "not found" because a folder of the path is kept as missing (kOn:
+  // answered by it; kVerify: checked against it).
+  bool missing_folder = false;
   uint64_t elapsed_ns = 0;
 };
 
@@ -68,6 +72,9 @@ struct OpenFileEvent {
 
 struct AttributeCacheStats {
   uint64_t queries = 0, hits = 0, stores = 0, verified = 0, mismatches = 0, flushes = 0;
+  // Missing folders: queries answered by one (kOn), folders kept, and kVerify's checks of the
+  // queries under one, and how many of those found the path after all.
+  uint64_t folder_hits = 0, folders_kept = 0, folder_verified = 0, folder_mismatches = 0;
 };
 
 class VirtualFileSystem {
@@ -89,10 +96,21 @@ class VirtualFileSystem {
   /// ContentGeneration moves (a mount, an unmount, a change through the VFS); a kept answer is
   /// returned without the global lock. A miss is kept as well: a game asking again whether a
   /// file exists on the disc or in a content package costs no host query.
+  ///
+  /// A miss whose cause is a missing folder keeps that folder instead: the shallowest folder of
+  /// the path, by its exact text, that the device does not hold. Any later path under it (that
+  /// text, a backslash, then names without "." or "..") is answered "not found" without the
+  /// global lock, a new name included. Kept only when resolving the folder alone takes the same
+  /// symbolic links and device as any path under it (no longer link or mount path starts with
+  /// it), on a query_cacheable device that resolves by walking (Device::resolves_by_walk), for an
+  /// ASCII path in canonical form; dropped with the answers when ContentGeneration moves.
   PathAttributes QueryAttributes(const std::string_view path);
   /// Also sets the host-path devices' memory of missing names (HostPathDevice::ResolvePath).
   void set_attribute_cache_mode(AttributeCacheMode mode);
   AttributeCacheMode attribute_cache_mode() const { return attribute_cache_mode_.load(); }
+  /// The missing folders on or off (on by default; only while the mode is not kOff). Off: each
+  /// missing path is kept by itself, as before (a development comparison).
+  void set_missing_folder_cache(bool enabled) { missing_folder_cache_.store(enabled); }
   /// Called after every QueryAttributes, outside the VFS's locks. Set before the guest runs.
   void set_attribute_query_observer(std::function<void(const AttributeQueryEvent&)> observer) {
     attribute_query_observer_ = std::move(observer);
@@ -147,9 +165,24 @@ class VirtualFileSystem {
 
   bool ResolveSymbolicLink(const std::string_view path, std::string& result);
   // ResolvePath, also telling whether the device found is query_cacheable and, when
-  // @p out_mount is given, its mount path (both taken under the global lock).
+  // @p out_mount is given, its mount path (both taken under the global lock). With
+  // @p out_missing_folder, a miss on a query_cacheable device that resolves by walking also
+  // reports the length of the shallowest folder of @p path proven missing for every path under
+  // it (MissingFolderOf), or 0.
   Entry* ResolvePathOnDevice(const std::string_view path, bool* out_cacheable,
-                             std::string* out_mount);
+                             std::string* out_mount, size_t* out_missing_folder = nullptr);
+  // Under the global lock, after @p path (canonical) resolved through its symbolic links to
+  // @p resolved, then to nothing at @p relative on @p device: the length of its shallowest
+  // folder the device does not hold, where resolving that folder alone takes the same links and
+  // device as any path under it; else 0.
+  size_t MissingFolderOf(std::string_view path, std::string_view resolved, Device* device,
+                         std::string_view relative);
+  // ResolveSymbolicLink for a folder, refusing (false) when a symbolic link longer than the text
+  // reached at any step starts with it: that link could catch a path under the folder and not
+  // the folder itself.
+  bool ResolveFolderSymbolicLinks(std::string_view folder, std::string& result);
+  // The length of a kept missing folder of @p path, or 0 (attribute_cache_mutex_ held).
+  size_t KeptMissingFolder(std::string_view path) const;
 
   struct PathHash {
     using is_transparent = void;
@@ -159,6 +192,9 @@ class VirtualFileSystem {
   std::function<void(const AttributeQueryEvent&)> attribute_query_observer_;
   std::mutex attribute_cache_mutex_;  // the members below
   std::unordered_map<std::string, PathAttributes, PathHash, std::equal_to<>> attribute_cache_;
+  // Folders (exact text) no path under which exists; QueryAttributes says when one is kept.
+  std::unordered_set<std::string, PathHash, std::equal_to<>> missing_folders_;
+  std::atomic<bool> missing_folder_cache_{true};
   uint64_t attribute_cache_generation_ = 0;
   AttributeCacheStats attribute_cache_stats_;
 };

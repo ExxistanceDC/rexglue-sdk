@@ -44,6 +44,7 @@ class StfsContainerDevice : public Device {
 
   void Dump(string::StringBuffer* string_buffer) override;
   Entry* ResolvePath(const std::string_view path) override;
+  bool resolves_by_walk() const override { return true; }
 
   const std::string& name() const override { return name_; }
   uint32_t attributes() const override { return 0; }

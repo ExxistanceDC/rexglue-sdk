@@ -24,8 +24,8 @@ namespace rex::filesystem {
 /// A count of the changes that can alter what a guest path resolves to or the attributes it
 /// reports: devices and symbolic links registered or removed, entries created, deleted, renamed,
 /// resized or given new attributes or times, writes to a device whose answers may be cached, and
-/// host-side changes to mounted content. VirtualFileSystem's attribute cache and HostPathDevice's
-/// missing names are dropped whenever it moves.
+/// host-side changes to mounted content. VirtualFileSystem's attribute cache and missing folders
+/// and HostPathDevice's missing names are dropped whenever it moves.
 uint64_t ContentGeneration();
 void NoteContentChange();
 
@@ -52,6 +52,11 @@ class Device {
   /// VFS still count as changes (NoteContentChange), so a cached answer is never stale.
   bool query_cacheable() const { return query_cacheable_ || is_read_only(); }
   void set_query_cacheable(bool cacheable) { query_cacheable_ = cacheable; }
+
+  /// Whether ResolvePath walks the path one name at a time from the device root (Entry::ResolvePath,
+  /// HostPathDevice's host fallback), so that a path under a folder it does not find is not found
+  /// either. VirtualFileSystem's memory of missing folders relies on it; false keeps it off.
+  virtual bool resolves_by_walk() const { return false; }
 
   virtual void Dump(string::StringBuffer* string_buffer) = 0;
   /// Resolves a guest-relative path against the device. An empty @p path is

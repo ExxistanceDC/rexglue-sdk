@@ -93,8 +93,11 @@ TEST_CASE("VFS attribute cache answers as ResolvePath does on a read-only device
   CHECK(vfs.QueryAttributes("disc:\\file.bin").size == 8);
   CHECK_FALSE(vfs.QueryAttributes("disc:\\missing.bin").found);
   const auto stats = vfs.attribute_cache_stats();
-  CHECK(stats.stores == 5);
-  CHECK(stats.hits == 7);
+  CHECK(stats.stores == 4);
+  CHECK(stats.hits == 6);
+  // dir\missing\deeper.bin: kept as its missing folder, dir\missing.
+  CHECK(stats.folders_kept == 1);
+  CHECK(stats.folder_hits == 1);
 }
 
 TEST_CASE("VFS attribute cache verify mode compares every kept answer", "[filesystem][vfs]") {
@@ -241,4 +244,254 @@ TEST_CASE("VFS attribute cache drops its answers on a mount", "[filesystem][vfs]
   REQUIRE(vfs.UnregisterDevice("\\Dlc"));
   CHECK_FALSE(vfs.QueryAttributes("dlc:\\file.bin").found);
   CHECK(vfs.attribute_cache_stats().flushes >= 2);
+}
+
+// ---- Missing folders -----------------------------------------------------------------------
+
+namespace {
+
+// A content package's shape: media\audio holds a file, media\db and the rest do not exist.
+void MakePackage(const ScopedFolder& folder) {
+  std::filesystem::create_directories(folder.root() / "media" / "audio");
+  folder.Write("media/audio/a.bin", "AUDIO");
+}
+
+// Every path asked: the answer must be the one a plain resolve gives.
+void CheckAll(VirtualFileSystem& vfs, std::initializer_list<std::string_view> paths) {
+  for (std::string_view path : paths) {
+    INFO(std::string(path));
+    CHECK(vfs.QueryAttributes(path) == Resolved(vfs, path));
+  }
+}
+
+// A host-path device that does not say it resolves by walking.
+class NoWalkDevice : public HostPathDevice {
+ public:
+  using HostPathDevice::HostPathDevice;
+  bool resolves_by_walk() const override { return false; }
+};
+
+}  // namespace
+
+TEST_CASE("VFS missing folders answer every name under a folder the device lacks",
+          "[filesystem][vfs]") {
+  ScopedFolder folder("folders");
+  MakePackage(folder);
+  VirtualFileSystem vfs;
+  Mount(vfs, folder, "\\Content\\1\\", "dlc:", false, true);  // as ContentPackage mounts
+
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\patch\\1000_merge.slt").found);
+  auto s = vfs.attribute_cache_stats();
+  CHECK(s.folders_kept == 1);  // dlc:\media\db, the shallowest folder missing
+  CHECK(s.stores == 0);
+  CHECK(s.folder_hits == 0);
+
+  // New names in the same folder, deeper ones, and another folder under it: no resolve.
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\patch\\2000_merge.slt").found);
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\x.bin").found);
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\other\\deeper\\y.bin").found);
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\\\double\\z.bin").found);  // empty name
+  s = vfs.attribute_cache_stats();
+  CHECK(s.folder_hits == 4);
+  CHECK(s.folders_kept == 1);
+
+  // The folder itself, what exists, and a missing name in a folder that exists: resolved and
+  // kept by path as before.
+  CheckAll(vfs, {"dlc:\\media\\db", "dlc:\\media\\audio\\a.bin", "dlc:\\media\\audio\\b.bin",
+                 "dlc:\\media", "dlc:\\media\\audio"});
+  s = vfs.attribute_cache_stats();
+  CHECK(s.folder_hits == 4);
+  CHECK(s.folders_kept == 1);
+  CHECK(s.stores == 5);
+
+  // ".." leaves the folder: never answered by it.
+  CHECK(vfs.QueryAttributes("dlc:\\media\\db\\..\\audio\\a.bin").found);
+  CHECK(vfs.QueryAttributes("dlc:\\media\\db\\.\\..\\audio\\a.bin").found);
+  CHECK(vfs.attribute_cache_stats().folder_hits == 4);
+
+  // A nested path whose parent is missing keeps the shallowest missing folder.
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\cars\\POR_7\\stripe\\t.xpr").found);
+  CHECK(vfs.attribute_cache_stats().folders_kept == 2);  // dlc:\media\cars
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\cars\\x.bin").found);
+  CHECK(vfs.attribute_cache_stats().folder_hits == 5);
+
+  CheckAll(vfs, {"dlc:\\media\\db\\patch\\1000_merge.slt", "dlc:\\media\\cars\\x.bin",
+                 "dlc:\\media\\db\\other\\deeper\\y.bin"});
+}
+
+TEST_CASE("VFS missing folders are kept by their exact text: case variants",
+          "[filesystem][vfs]") {
+  ScopedFolder folder("folders_case");
+  MakePackage(folder);
+  VirtualFileSystem vfs;
+  Mount(vfs, folder, "\\Content\\1\\", "dlc:", false, true);
+
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\a.slt").found);
+  // Another casing of the same folder: a separate key, resolved once and kept as well.
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\Media\\DB\\a.slt").found);
+  auto s = vfs.attribute_cache_stats();
+  CHECK(s.folders_kept == 2);
+  CHECK(s.folder_hits == 0);
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\Media\\DB\\b.slt").found);
+  CHECK(vfs.attribute_cache_stats().folder_hits == 1);
+  // A folder that exists, in any casing, is still found under its other spellings.
+  CheckAll(vfs, {"dlc:\\MEDIA\\AUDIO\\A.BIN", "dlc:\\Media\\Audio\\a.bin", "dlc:\\media\\DB",
+                 "dlc:\\MEDIA\\db\\a.slt"});
+  CHECK(vfs.QueryAttributes("dlc:\\MEDIA\\AUDIO\\A.BIN").found);
+}
+
+TEST_CASE("VFS missing folders are dropped on a mount, an unmount, a link and a write",
+          "[filesystem][vfs]") {
+  ScopedFolder a("folders_a");
+  ScopedFolder b("folders_b");
+  ScopedFolder other("folders_other");
+  MakePackage(a);
+  VirtualFileSystem vfs;
+  Mount(vfs, a, "\\Content\\1\\", "dlc:", false, true);
+
+  // A mount: the folder made on the host meanwhile is found.
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\p1.slt").found);
+  std::filesystem::create_directories(a.root() / "media" / "db");
+  a.Write("media/db/p1.slt", "1");
+  Mount(vfs, other, "\\Content\\9\\", "other:", true, false);
+  CHECK(vfs.QueryAttributes("dlc:\\media\\db\\p1.slt").found);
+
+  // An unmount.
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\ui\\t.xpr").found);
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\ui\\u.xpr").found);
+  CHECK(vfs.attribute_cache_stats().folder_hits == 1);
+  std::filesystem::create_directories(a.root() / "media" / "ui");
+  a.Write("media/ui/u.xpr", "u");
+  REQUIRE(vfs.UnregisterSymbolicLink("other:"));  // a change itself
+  REQUIRE(vfs.UnregisterDevice("\\Content\\9\\"));
+  CHECK(vfs.QueryAttributes("dlc:\\media\\ui\\u.xpr").found);
+
+  // A symbolic link moved to another package that holds the folder.
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\cars\\c.bin").found);
+  std::filesystem::create_directories(b.root() / "media" / "cars");
+  b.Write("media/cars/c.bin", "c");
+  {
+    auto d = std::make_unique<HostPathDevice>("\\Content\\2\\", b.root(), false, true);
+    d->set_query_cacheable(true);
+    REQUIRE(d->Initialize());
+    REQUIRE(vfs.RegisterDevice(std::move(d)));
+  }
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\cars\\c.bin").found);  // still package a
+  REQUIRE(vfs.UnregisterSymbolicLink("dlc:"));
+  REQUIRE(vfs.RegisterSymbolicLink("dlc:", "\\Content\\2\\"));
+  CHECK(vfs.QueryAttributes("dlc:\\media\\cars\\c.bin").found);
+
+  // A folder made through the VFS on a cacheable device, then a file in it.
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\new\\n.bin").found);
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\new\\m.bin").found);
+  const uint64_t hits = vfs.attribute_cache_stats().folder_hits;
+  REQUIRE(vfs.CreatePath("dlc:\\media\\new", rex::filesystem::kFileAttributeDirectory) != nullptr);
+  CHECK(vfs.QueryAttributes("dlc:\\media\\new").found);
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\new\\n.bin").found);  // resolved: no folder hit
+  CHECK(vfs.attribute_cache_stats().folder_hits == hits);
+  rex::filesystem::File* file = nullptr;
+  FileAction action = FileAction::kDoesNotExist;
+  REQUIRE(vfs.OpenFile(nullptr, "dlc:\\media\\new\\n.bin", FileDisposition::kCreate,
+                       FileAccess::kGenericWrite, false, true, &file,
+                       &action) == X_STATUS_SUCCESS);
+  file->Destroy();
+  CHECK(vfs.QueryAttributes("dlc:\\media\\new\\n.bin").found);
+  CheckAll(vfs, {"dlc:\\media\\new\\n.bin", "dlc:\\media\\cars\\c.bin", "dlc:\\media\\db\\p1.slt"});
+}
+
+TEST_CASE("VFS missing folders: no folder kept that a longer link or mount could reach",
+          "[filesystem][vfs]") {
+  ScopedFolder a("folders_link_a");
+  ScopedFolder b("folders_link_b");
+  MakePackage(a);
+  b.Write("x.bin", "X");
+  {
+    // A link deeper than the missing folder, to another device: whichever link symlinks_ tries
+    // first, every answer is the plain resolve's, and dlc:\media\db is not kept.
+    VirtualFileSystem vfs;
+    Mount(vfs, a, "\\Content\\1\\", "dlc:", false, true);
+    Mount(vfs, b, "\\Content\\2\\", "dlc:\\media\\db\\patch", false, true);
+    CheckAll(vfs, {"dlc:\\media\\db\\patch\\x.bin", "dlc:\\media\\db\\other\\y.bin",
+                   "dlc:\\media\\db\\patch\\x.bin", "dlc:\\media\\db\\other\\z.bin"});
+    CHECK(vfs.attribute_cache_stats().folders_kept == 0);
+    CHECK(vfs.attribute_cache_stats().folder_hits == 0);
+  }
+  {
+    // A mount path deeper than the missing folder, earlier in the device order: a path under
+    // the folder can reach that device, so the folder is not kept.
+    VirtualFileSystem vfs;
+    auto deep = std::make_unique<HostPathDevice>("\\Content\\1\\media\\db\\patch", b.root(),
+                                                 false, true);
+    deep->set_query_cacheable(true);
+    REQUIRE(deep->Initialize());
+    REQUIRE(vfs.RegisterDevice(std::move(deep)));
+    Mount(vfs, a, "\\Content\\1", "dlc:", false, true);
+    CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\other\\y.bin").found);
+    CHECK(vfs.QueryAttributes("dlc:\\media\\db\\patch\\x.bin").found);
+    CheckAll(vfs, {"dlc:\\media\\db\\other\\y.bin", "dlc:\\media\\db\\patch\\x.bin"});
+    CHECK(vfs.attribute_cache_stats().folders_kept == 0);
+  }
+}
+
+TEST_CASE("VFS missing folders: none kept on a writable, a non-walking device or when off",
+          "[filesystem][vfs]") {
+  ScopedFolder folder("folders_none");
+  MakePackage(folder);
+  {
+    VirtualFileSystem vfs;
+    Mount(vfs, folder, "\\Save", "save:", false, false);
+    CHECK_FALSE(vfs.QueryAttributes("save:\\media\\db\\a.bin").found);
+    std::filesystem::create_directories(folder.root() / "media" / "db");
+    folder.Write("media/db/a.bin", "x");  // a host-side write, as a save device may see
+    CHECK(vfs.QueryAttributes("save:\\media\\db\\a.bin").found);
+    CHECK(vfs.attribute_cache_stats().folders_kept == 0);
+    std::filesystem::remove_all(folder.root() / "media" / "db");
+  }
+  {
+    VirtualFileSystem vfs;
+    auto d = std::make_unique<NoWalkDevice>("\\Content\\1\\", folder.root(), true, true);
+    REQUIRE(d->Initialize());
+    REQUIRE(vfs.RegisterDevice(std::move(d)));
+    REQUIRE(vfs.RegisterSymbolicLink("dlc:", "\\Content\\1\\"));
+    CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\a.bin").found);
+    CHECK(vfs.attribute_cache_stats().folders_kept == 0);
+    CHECK(vfs.attribute_cache_stats().stores == 1);
+  }
+  {
+    VirtualFileSystem vfs;
+    Mount(vfs, folder, "\\Content\\1\\", "dlc:", true, false);
+    vfs.set_missing_folder_cache(false);
+    CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\a.bin").found);
+    CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\b.bin").found);
+    const auto s = vfs.attribute_cache_stats();
+    CHECK(s.folders_kept == 0);
+    CHECK(s.stores == 2);
+  }
+}
+
+TEST_CASE("VFS missing folders: verify mode checks every path under a kept folder",
+          "[filesystem][vfs]") {
+  ScopedFolder folder("folders_verify");
+  MakePackage(folder);
+  VirtualFileSystem vfs;
+  Mount(vfs, folder, "\\Content\\1\\", "dlc:", false, true);
+  vfs.set_attribute_cache_mode(AttributeCacheMode::kVerify);  // the device-wide mode too
+
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\a.slt").found);
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\b.slt").found);
+  CHECK_FALSE(vfs.QueryAttributes("dlc:\\media\\db\\patch\\c.slt").found);
+  auto s = vfs.attribute_cache_stats();
+  CHECK(s.folders_kept == 1);
+  CHECK(s.folder_hits == 0);
+  CHECK(s.folder_verified == 2);
+  CHECK(s.folder_mismatches == 0);
+
+  // Behind the VFS (no change counted): verify resolves, finds it, and says so.
+  std::filesystem::create_directories(folder.root() / "media" / "db");
+  folder.Write("media/db/d.slt", "d");
+  CHECK(vfs.QueryAttributes("dlc:\\media\\db\\d.slt").found);
+  s = vfs.attribute_cache_stats();
+  CHECK(s.folder_verified == 3);
+  CHECK(s.folder_mismatches == 1);
+  vfs.set_attribute_cache_mode(AttributeCacheMode::kOn);
 }

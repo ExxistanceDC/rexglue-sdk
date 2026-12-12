@@ -36,6 +36,7 @@ class HostPathDevice : public Device {
   Entry* ResolvePath(const std::string_view path) override;
 
   bool is_read_only() const override { return read_only_; }
+  bool resolves_by_walk() const override { return true; }
   // NOTE(tomc): When true, host file handles open with FILE_SHARE_DELETE so an open read
   // handle (e.g. a save-slot preview) does not block an overwrite's
   // delete+recreate. Opt-in per device: content/save devices set it; game-data

@@ -29,6 +29,7 @@ class DiscImageDevice : public Device {
   bool Initialize() override;
   void Dump(string::StringBuffer* string_buffer) override;
   Entry* ResolvePath(const std::string_view path) override;
+  bool resolves_by_walk() const override { return true; }
 
   struct DiscInfo {
     size_t game_offset;

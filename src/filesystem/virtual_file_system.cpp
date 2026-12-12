@@ -131,7 +131,112 @@ PathAttributes AttributesOf(const Entry* entry) {
   a.found = true;
   return a;
 }
+
+// A guest path the missing folders may answer: ASCII, backslashes only, and no "." or ".."
+// name. Under a kept folder F (canonical: its names joined by single backslashes) such a path is
+// F, a backslash and names that canonicalization keeps as they are (empty names dropped), so it
+// resolves through F's symbolic links and device to a walk that passes F's missing name first.
+bool PlainGuestPath(std::string_view path) {
+  if (path.empty()) {
+    return false;
+  }
+  size_t name_start = 0;
+  for (size_t i = 0; i <= path.size(); ++i) {
+    if (i == path.size() || path[i] == '\\') {
+      const std::string_view name = path.substr(name_start, i - name_start);
+      if (name == "." || name == "..") {
+        return false;
+      }
+      name_start = i + 1;
+      continue;
+    }
+    const unsigned char c = static_cast<unsigned char>(path[i]);
+    if (c >= 0x80 || c == '/') {
+      return false;
+    }
+  }
+  return true;
+}
 }  // namespace
+
+size_t VirtualFileSystem::KeptMissingFolder(std::string_view path) const {
+  for (size_t pos = path.find('\\', 1); pos != std::string_view::npos;
+       pos = path.find('\\', pos + 1)) {
+    if (missing_folders_.find(path.substr(0, pos)) != missing_folders_.end()) {
+      return pos;
+    }
+  }
+  return 0;
+}
+
+bool VirtualFileSystem::ResolveFolderSymbolicLinks(std::string_view folder, std::string& result) {
+  // ResolveSymbolicLink's loop (the first link in symlinks_' order that the text starts with,
+  // ignoring ASCII case), with one more test per step. The comparison is byte-length preserving
+  // (the fold is ASCII-only), so a link no longer than the text matches the text followed by
+  // anything exactly when it matches the text; only a longer link could tell a path under the
+  // folder from the folder, and a longer one that could match starts with the text.
+  result = folder;
+  for (int step = 0; step < 64; ++step) {
+    for (const auto& link : symlinks_) {
+      if (link.first.size() > result.size() &&
+          rex::string::utf8_starts_with_case(link.first, result)) {
+        return false;
+      }
+    }
+    auto it = std::find_if(symlinks_.cbegin(), symlinks_.cend(), [&](const auto& s) {
+      return rex::string::utf8_starts_with_case(result, s.first);
+    });
+    if (it == symlinks_.cend()) {
+      return true;
+    }
+    result = it->second + result.substr(it->first.size());
+  }
+  return false;  // a chain of links this long: nothing kept
+}
+
+size_t VirtualFileSystem::MissingFolderOf(std::string_view path, std::string_view resolved,
+                                          Device* device, std::string_view relative) {
+  // The shallowest folder of the path whose own walk on the device fails. Its device-relative
+  // text is `relative` less the names after it, as long as the device's mount path ends inside
+  // the folder's resolved text (checked below).
+  for (size_t pos = path.find('\\', 1); pos != std::string_view::npos;
+       pos = path.find('\\', pos + 1)) {
+    const std::string_view rest = path.substr(pos);
+    if (relative.size() < rest.size() ||
+        relative.substr(relative.size() - rest.size()) != rest) {
+      continue;
+    }
+    if (device->ResolvePath(relative.substr(0, relative.size() - rest.size()))) {
+      continue;  // the device holds it: a deeper folder, or the name itself, is missing
+    }
+    // Proof that every path under the folder resolves as the folder does, then further down:
+    // the same symbolic links (none longer than the text at any step can match),
+    const std::string_view folder = path.substr(0, pos);
+    std::string folder_resolved;
+    if (!ResolveFolderSymbolicLinks(folder, folder_resolved) ||
+        folder_resolved.size() + rest.size() != resolved.size() ||
+        resolved.substr(0, folder_resolved.size()) != folder_resolved) {
+      return 0;
+    }
+    // and the same device (the first in devices_' order; no longer mount path can match).
+    Device* first = nullptr;
+    for (const auto& d : devices_) {
+      const std::string& mount = d->mount_path();
+      if (mount.size() > folder_resolved.size() &&
+          rex::string::utf8_starts_with_case(mount, folder_resolved)) {
+        return 0;
+      }
+      if (!first && rex::string::utf8_starts_with_case(folder_resolved, mount)) {
+        first = d.get();
+      }
+    }
+    if (first != device || device->mount_path().size() > folder_resolved.size()) {
+      return 0;
+    }
+    return pos;
+  }
+  return 0;
+}
 
 PathAttributes VirtualFileSystem::QueryAttributes(const std::string_view path) {
   const AttributeCacheMode mode = attribute_cache_mode_.load(std::memory_order_relaxed);
@@ -152,15 +257,20 @@ PathAttributes VirtualFileSystem::QueryAttributes(const std::string_view path) {
   // after it makes the store below give up, and the next lookup drops everything kept.
   PathAttributes kept;
   bool have_kept = false;
+  size_t kept_folder = 0;  // the length of a kept missing folder of the path, if any
   uint64_t generation = 0;
+  const bool folders = mode != AttributeCacheMode::kOff &&
+                       missing_folder_cache_.load(std::memory_order_relaxed) &&
+                       PlainGuestPath(path);
   {
     std::lock_guard lock(attribute_cache_mutex_);
     ++attribute_cache_stats_.queries;
     if (mode != AttributeCacheMode::kOff) {
       generation = ContentGeneration();
       if (attribute_cache_generation_ != generation) {
-        if (!attribute_cache_.empty()) {
+        if (!attribute_cache_.empty() || !missing_folders_.empty()) {
           attribute_cache_.clear();
+          missing_folders_.clear();
           ++attribute_cache_stats_.flushes;
         }
         attribute_cache_generation_ = generation;
@@ -172,6 +282,11 @@ PathAttributes VirtualFileSystem::QueryAttributes(const std::string_view path) {
         if (mode == AttributeCacheMode::kOn) {
           ++attribute_cache_stats_.hits;
         }
+      } else if (folders && !missing_folders_.empty()) {
+        kept_folder = KeptMissingFolder(path);
+        if (kept_folder && mode == AttributeCacheMode::kOn) {
+          ++attribute_cache_stats_.folder_hits;
+        }
       }
     }
   }
@@ -181,17 +296,27 @@ PathAttributes VirtualFileSystem::QueryAttributes(const std::string_view path) {
     notify();
     return kept;
   }
+  if (kept_folder && mode == AttributeCacheMode::kOn) {
+    event.answer = PathAttributes{};
+    event.from_cache = true;
+    event.missing_folder = true;
+    notify();
+    return PathAttributes{};
+  }
 
   // As NtQueryFullAttributesFile always did: resolve, then read the entry's fields.
   bool cacheable = false;
   std::string mount;
-  Entry* entry = ResolvePathOnDevice(path, &cacheable, observed ? &mount : nullptr);
+  size_t missing_folder = 0;
+  const bool find_folder = folders && !have_kept && !kept_folder;
+  Entry* entry = ResolvePathOnDevice(path, &cacheable, observed ? &mount : nullptr,
+                                     find_folder ? &missing_folder : nullptr);
   const PathAttributes answer = AttributesOf(entry);
   event.device = mount;
   event.cacheable = cacheable;
   event.answer = answer;
 
-  if (mode != AttributeCacheMode::kOff && (have_kept || cacheable)) {
+  if (mode != AttributeCacheMode::kOff && (have_kept || kept_folder || cacheable)) {
     std::lock_guard lock(attribute_cache_mutex_);
     const bool unchanged =
         ContentGeneration() == generation && attribute_cache_generation_ == generation;
@@ -205,6 +330,28 @@ PathAttributes VirtualFileSystem::QueryAttributes(const std::string_view path) {
           ++attribute_cache_stats_.mismatches;
           event.mismatch = true;
         }
+      }
+    } else if (kept_folder) {
+      // kVerify: a path under a kept missing folder must resolve to nothing. A folder found to
+      // hold it after all is dropped, so the lookups after it resolve.
+      event.missing_folder = true;
+      if (unchanged) {
+        ++attribute_cache_stats_.folder_verified;
+        event.verified = true;
+        if (answer.found) {
+          ++attribute_cache_stats_.folder_mismatches;
+          event.mismatch = true;
+          missing_folders_.erase(std::string(path.substr(0, kept_folder)));
+        }
+      }
+    } else if (unchanged && missing_folder) {
+      // Kept as its folder: the next names asked there are answered without resolving.
+      if (missing_folders_.size() >= kAttributeCacheMaxEntries) {
+        missing_folders_.clear();
+        ++attribute_cache_stats_.flushes;
+      }
+      if (missing_folders_.emplace(path.substr(0, missing_folder)).second) {
+        ++attribute_cache_stats_.folders_kept;
       }
     } else if (unchanged) {
       if (attribute_cache_.size() >= kAttributeCacheMaxEntries) {
@@ -231,11 +378,18 @@ void VirtualFileSystem::set_attribute_cache_mode(AttributeCacheMode mode) {
 }
 
 Entry* VirtualFileSystem::ResolvePathOnDevice(const std::string_view path, bool* out_cacheable,
-                                              std::string* out_mount) {
+                                              std::string* out_mount,
+                                              size_t* out_missing_folder) {
   auto global_lock = global_critical_region_.Acquire();
+  if (out_missing_folder) {
+    *out_missing_folder = 0;
+  }
 
   // Resolve relative paths
   auto normalized_path(rex::string::utf8_canonicalize_guest_path(path));
+  // A missing folder is kept by the text asked for, so only a path canonicalization leaves as it
+  // is: its folders are then canonical too, and resolve as their text says.
+  const bool canonical = normalized_path == path;
 
   // Resolve symlinks.
   std::string resolved_path;
@@ -282,6 +436,10 @@ Entry* VirtualFileSystem::ResolvePathOnDevice(const std::string_view path, bool*
                   normalized_path, device->mount_path());
     } else {
       REXFS_DEBUG("VFS: entry not found for '{}' on device '{}'", path, device->mount_path());
+    }
+    if (out_missing_folder && canonical && device->query_cacheable() &&
+        device->resolves_by_walk()) {
+      *out_missing_folder = MissingFolderOf(path, normalized_path, device.get(), relative_path);
     }
   }
 
