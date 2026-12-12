@@ -12,7 +12,9 @@
 #pragma once
 
 #include <memory>
+#include <cstdint>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include <rex/platform.h>
@@ -28,6 +30,32 @@ namespace rex::runtime {
 typedef uint32_t (*MMIOReadCallback)(void* ppc_context, void* callback_context, uint32_t addr);
 typedef void (*MMIOWriteCallback)(void* ppc_context, void* callback_context, uint32_t addr,
                                   uint32_t value);
+
+// Development counters of the access faults on watched pages (the write watches of the GPU's
+// shared memory and the texture cache, handled under the global critical region). Off unless
+// EnableWriteFaultStats is called; then on for the rest of the process. Kept per host thread and
+// faulting instruction.
+struct WriteFaultStats {
+  uint32_t thread = 0;  // host thread (system id)
+  bool is_write = true;
+  const void* pc = nullptr;  // the faulting instruction
+  // The guest code it was for: `pc` when that is guest code, else (Windows) the innermost return
+  // address on the thread's stack inside guest code - a guest copy done by host code; null: none.
+  const void* guest_frame = nullptr;
+  // (Windows) the next guest code return address on the stack beyond guest_frame: the guest
+  // function that called the writer (a copy routine's caller); null: none.
+  const void* caller = nullptr;
+  uint64_t count = 0, total_ns = 0, max_ns = 0;  // time in the handler
+  uint64_t host_queries = 0;  // faults that asked the host for the page's protection
+  uint64_t cleared = 0;       // faults whose watch another thread had cleared meanwhile
+};
+// `guest_code`: the address ranges [first, end) of the recompiled guest code's modules.
+void EnableWriteFaultStats(std::vector<std::pair<uintptr_t, uintptr_t>> guest_code);
+// The ranges again, once more modules are loaded (a few times a process: each list is kept).
+void SetWriteFaultGuestCode(std::vector<std::pair<uintptr_t, uintptr_t>> guest_code);
+bool WriteFaultStatsEnabled();
+// The counters since the previous call (or since they were switched on); they start again.
+std::vector<WriteFaultStats> TakeWriteFaultStats();
 
 struct MMIORange {
   uint32_t address;
@@ -45,7 +73,7 @@ class MMIOHandler {
 
   typedef uint32_t (*HostToGuestVirtual)(const void* context, const void* host_address);
   typedef bool (*AccessViolationCallback)(
-      std::unique_lock<std::recursive_mutex> global_lock_locked_once, void* context,
+      rex::thread::GlobalLock global_lock_locked_once, void* context,
       void* host_address, bool is_write);
 
   // access_violation_callback is called with global_critical_region locked once

@@ -11,9 +11,82 @@
 
 #pragma once
 
+#include <atomic>
+#include <cstdint>
 #include <mutex>
 
 namespace rex::thread {
+
+// What a thread does while it holds the global critical region, for the region's development
+// counters (global_lock_stats.h). kHost unless the taking code says otherwise; the code address the
+// region was taken from tells host sites apart.
+enum class GlobalLockSite : uint8_t {
+  kHost = 0,        // host code
+  kGuest = 1,       // a guest interrupts-off region (rexrt_global_lock_enter); the address is guest code
+  kGuestCheck = 2,  // the guest's read of its interrupt state (rexrt_global_lock_check)
+  kWriteFault = 3,  // a watched page's access fault (MMIOHandler, and the callbacks it runs)
+};
+constexpr int kGlobalLockSiteCount = 4;
+
+struct GlobalLockStats;  // global_lock_stats.h
+
+// The global critical region's mutex: a recursive mutex whose acquisitions and waits can be counted
+// for development (global_lock_stats.h; off unless switched on). Off, lock / try_lock / unlock are the
+// recursive mutex's own behind one relaxed load (lock, try_lock) or a read of the owner's depth
+// (unlock): the same exclusion, the same order.
+class GlobalMutex {
+ public:
+  void lock() {
+    if (counting_.load(std::memory_order_relaxed)) {
+      LockCounted(GlobalLockSite::kHost, nullptr);
+    } else {
+      mutex_.lock();
+    }
+  }
+  // lock() for code that names what it is and the code address it takes the region for.
+  void lock(GlobalLockSite site, const void* address) {
+    if (counting_.load(std::memory_order_relaxed)) {
+      LockCounted(site, address);
+    } else {
+      mutex_.lock();
+    }
+  }
+  bool try_lock() {
+    if (!mutex_.try_lock()) return false;
+    if (counting_.load(std::memory_order_relaxed)) Acquired(GlobalLockSite::kHost, nullptr, 0);
+    return true;
+  }
+  void unlock() {
+    // Counted acquisitions raise the owner's depth; only the owner unlocks, so it reads its own.
+    if (depth_) {
+      UnlockCounted();
+    } else {
+      mutex_.unlock();
+    }
+  }
+  bool counting() const { return counting_.load(std::memory_order_relaxed); }
+
+  // The counters (global_lock_stats.h: EnableGlobalLockStats, TakeGlobalLockStats).
+  void EnableCounting();
+  void TakeCounts(GlobalLockStats* out);
+
+  struct CountState;
+
+ private:
+  // Out of line (never inlined into the taking code): a null address is taken as the return
+  // address, the code that locked.
+  void LockCounted(GlobalLockSite site, const void* address);
+  void Acquired(GlobalLockSite site, const void* address, uint64_t now_ns);
+  void UnlockCounted();
+
+  std::recursive_mutex mutex_;
+  std::atomic<bool> counting_{false};
+  std::atomic<CountState*> state_{nullptr};
+  uint32_t depth_ = 0;  // counted acquisitions by the owner (read and written only by it)
+};
+
+// A lock of the global critical region.
+using GlobalLock = std::unique_lock<GlobalMutex>;
 
 // The global critical region mutex singleton.
 // This must guard any operation that may suspend threads or be sensitive to
@@ -55,31 +128,23 @@ namespace rex::thread {
 // };
 class global_critical_region {
  public:
-  static std::recursive_mutex& mutex();
+  static GlobalMutex& mutex();
 
   // Acquires a lock on the global critical section.
   // Use this when keeping an instance is not possible. Otherwise, prefer
   // to keep an instance of global_critical_region near the members requiring
   // it to keep things readable.
-  static std::unique_lock<std::recursive_mutex> AcquireDirect() {
-    return std::unique_lock<std::recursive_mutex>(mutex());
-  }
+  static GlobalLock AcquireDirect() { return GlobalLock(mutex()); }
 
   // Acquires a lock on the global critical section.
-  inline std::unique_lock<std::recursive_mutex> Acquire() {
-    return std::unique_lock<std::recursive_mutex>(mutex());
-  }
+  inline GlobalLock Acquire() { return GlobalLock(mutex()); }
 
   // Acquires a deferred lock on the global critical section.
-  inline std::unique_lock<std::recursive_mutex> AcquireDeferred() {
-    return std::unique_lock<std::recursive_mutex>(mutex(), std::defer_lock);
-  }
+  inline GlobalLock AcquireDeferred() { return GlobalLock(mutex(), std::defer_lock); }
 
   // Tries to acquire a lock on the glboal critical section.
   // Check owns_lock() to see if the lock was successfully acquired.
-  inline std::unique_lock<std::recursive_mutex> TryAcquire() {
-    return std::unique_lock<std::recursive_mutex>(mutex(), std::try_to_lock);
-  }
+  inline GlobalLock TryAcquire() { return GlobalLock(mutex(), std::try_to_lock); }
 };
 
 }  // namespace rex::thread

@@ -32,6 +32,13 @@
 #include <rex/system/mmio_handler.h>
 #include <rex/thread/mutex.h>
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#define REX_GUEST_RUNTIME_CALLER() _ReturnAddress()
+#else
+#define REX_GUEST_RUNTIME_CALLER() __builtin_return_address(0)
+#endif
+
 namespace {
 
 // The hosted code's per-module inline counter, here once for all modules.
@@ -97,8 +104,11 @@ uint64_t rexrt_query_guest_tick_count() {
   return rex::chrono::Clock::QueryGuestTickCount();
 }
 
+// The guest code's sites name themselves and the guest function they were called from, for the
+// region's development counters (rex/thread/global_lock_stats.h); off, a plain lock.
 void rexrt_global_lock_enter() {
-  rex::thread::global_critical_region::mutex().lock();
+  rex::thread::global_critical_region::mutex().lock(rex::thread::GlobalLockSite::kGuest,
+                                                    REX_GUEST_RUNTIME_CALLER());
   g_global_lock_count.fetch_add(1);
 }
 
@@ -108,8 +118,11 @@ void rexrt_global_lock_leave() {
 }
 
 uint64_t rexrt_global_lock_check() {
-  auto lock = rex::thread::global_critical_region::AcquireDirect();
-  return g_global_lock_count.load() ? 0 : 0x8000;
+  auto& mutex = rex::thread::global_critical_region::mutex();
+  mutex.lock(rex::thread::GlobalLockSite::kGuestCheck, REX_GUEST_RUNTIME_CALLER());
+  const uint64_t result = g_global_lock_count.load() ? 0 : 0x8000;
+  mutex.unlock();
+  return result;
 }
 
 void* rexrt_jmpbuf(uint32_t guest_buf_address) {

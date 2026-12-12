@@ -10,7 +10,11 @@
  */
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <functional>
+#include <unordered_map>
 #include <utility>
 
 #include <rex/assert.h>
@@ -19,11 +23,151 @@
 #include <rex/memory.h>
 #include <rex/platform.h>
 #include <rex/system/mmio_handler.h>
+#include <rex/thread/global_lock_stats.h>
 #include <rex/types.h>
+
+#if REX_PLATFORM_WIN32
+#include <windows.h>
+#endif
 
 using namespace rex::arch;
 
 namespace rex::runtime {
+
+namespace {
+
+// The fault counters (EnableWriteFaultStats).
+struct FaultKey {
+  uint32_t thread;
+  bool is_write;
+  const void* pc;
+  const void* guest_frame;
+  const void* caller;
+  bool operator==(const FaultKey&) const = default;
+};
+struct FaultKeyHash {
+  size_t operator()(const FaultKey& k) const {
+    size_t h = std::hash<const void*>()(k.pc);
+    h ^= std::hash<const void*>()(k.guest_frame) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    h ^= std::hash<const void*>()(k.caller) + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    return h ^ ((size_t(k.thread) << 1) | size_t(k.is_write));
+  }
+};
+using CodeRanges = std::vector<std::pair<uintptr_t, uintptr_t>>;
+struct FaultCounters {
+  // Replaced whole (SetWriteFaultGuestCode) while faults read it: the old lists are kept.
+  std::atomic<const CodeRanges*> guest_code{nullptr};
+  std::mutex mutex;  // faults
+  std::unordered_map<FaultKey, WriteFaultStats, FaultKeyHash> faults;
+};
+std::atomic<FaultCounters*> g_fault_counters{nullptr};
+
+bool InGuestCode(const FaultCounters& c, uintptr_t address) {
+  const CodeRanges* ranges = c.guest_code.load(std::memory_order_acquire);
+  if (!ranges) return false;
+  for (const auto& [first, end] : *ranges) {
+    if (address >= first && address < end) return true;
+  }
+  return false;
+}
+
+uint64_t NowNs() {
+  return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch())
+                      .count());
+}
+
+// One fault's counting, from the handler's start to its return (only while the counters are on).
+class FaultCount {
+ public:
+  FaultCount(FaultCounters* counters, const void* pc, bool is_write) : counters_(counters) {
+    if (!counters_) return;
+    key_ = {rex::thread::GlobalLockThreadId(), is_write, pc, nullptr, nullptr};
+    if (InGuestCode(*counters_, uintptr_t(pc))) key_.guest_frame = pc;
+#if REX_PLATFORM_WIN32
+    // The stack from here runs through the exception dispatch into the faulting code (`pc` itself)
+    // and its callers: the first guest code frame from there is the guest function the access was
+    // for (unless `pc` is), the next one its caller.
+    void* frames[48];
+    const USHORT n = RtlCaptureStackBackTrace(0, 48, frames, nullptr);
+    USHORT i = 0;
+    while (i < n && frames[i] != pc) ++i;
+    if (i == n) i = 0;  // the faulting frame not found: from the top
+    for (; i < n; ++i) {
+      if (frames[i] == pc || !InGuestCode(*counters_, uintptr_t(frames[i]))) continue;
+      if (!key_.guest_frame) {
+        key_.guest_frame = frames[i];
+      } else {
+        key_.caller = frames[i];
+        break;
+      }
+    }
+#endif
+    start_ns_ = NowNs();
+  }
+  ~FaultCount() {
+    if (!counters_) return;
+    const uint64_t ns = NowNs() - start_ns_;
+    std::lock_guard lock(counters_->mutex);
+    WriteFaultStats& s = counters_->faults[key_];
+    if (!s.count) {
+      s.thread = key_.thread;
+      s.is_write = key_.is_write;
+      s.pc = key_.pc;
+      s.guest_frame = key_.guest_frame;
+      s.caller = key_.caller;
+    }
+    ++s.count;
+    s.total_ns += ns;
+    if (ns > s.max_ns) s.max_ns = ns;
+    s.host_queries += host_query_ ? 1 : 0;
+    s.cleared += cleared_ ? 1 : 0;
+  }
+  void HostQuery() { host_query_ = true; }
+  void Cleared() { cleared_ = true; }
+
+ private:
+  FaultCounters* counters_;
+  FaultKey key_{};
+  uint64_t start_ns_ = 0;
+  bool host_query_ = false, cleared_ = false;
+};
+
+}  // namespace
+
+void EnableWriteFaultStats(std::vector<std::pair<uintptr_t, uintptr_t>> guest_code) {
+  if (g_fault_counters.load(std::memory_order_acquire)) return;
+  auto* counters = new FaultCounters;
+  counters->guest_code.store(new CodeRanges(std::move(guest_code)), std::memory_order_release);
+  FaultCounters* expected = nullptr;
+  if (!g_fault_counters.compare_exchange_strong(expected, counters, std::memory_order_acq_rel)) {
+    delete counters;
+  }
+}
+
+void SetWriteFaultGuestCode(std::vector<std::pair<uintptr_t, uintptr_t>> guest_code) {
+  FaultCounters* counters = g_fault_counters.load(std::memory_order_acquire);
+  if (!counters) return;
+  // The previous list stays allocated: a fault on another thread may be reading it (a few calls a
+  // process).
+  counters->guest_code.store(new CodeRanges(std::move(guest_code)), std::memory_order_release);
+}
+
+bool WriteFaultStatsEnabled() { return g_fault_counters.load(std::memory_order_relaxed) != nullptr; }
+
+std::vector<WriteFaultStats> TakeWriteFaultStats() {
+  std::vector<WriteFaultStats> out;
+  FaultCounters* counters = g_fault_counters.load(std::memory_order_acquire);
+  if (!counters) return out;
+  decltype(counters->faults) faults;
+  {
+    std::lock_guard lock(counters->mutex);
+    faults.swap(counters->faults);
+  }
+  out.reserve(faults.size());
+  for (auto& [key, s] : faults) out.push_back(s);
+  return out;
+}
 
 MMIOHandler* MMIOHandler::global_handler_ = nullptr;
 
@@ -402,6 +546,10 @@ bool MMIOHandler::ExceptionCallback(arch::Exception* ex) {
     }
   }
   if (!range) {
+    // The development counters (EnableWriteFaultStats; off: nothing counted, no site set).
+    FaultCount count(g_fault_counters.load(std::memory_order_relaxed),
+                     reinterpret_cast<const void*>(ex->pc()), is_write);
+    rex::thread::GlobalLockSiteScope site(rex::thread::GlobalLockSite::kWriteFault);
     // Recheck if the pages are still protected (race condition - another thread
     // clears the watch we just hit).
     // Do this under the lock so we don't introduce another race condition.
@@ -416,10 +564,12 @@ bool MMIOHandler::ExceptionCallback(arch::Exception* ex) {
         !still_protected) {
       memory::PageAccess cur_access;
       size_t page_length = memory::page_size();
+      count.HostQuery();
       memory::QueryProtect(fault_host_address, page_length, cur_access);
       if (cur_access != memory::PageAccess::kNoAccess &&
           (!is_write || cur_access != memory::PageAccess::kReadOnly)) {
         // Another thread has cleared this watch. Abort.
+        count.Cleared();
         return true;
       }
     }
