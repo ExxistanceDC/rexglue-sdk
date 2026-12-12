@@ -33,6 +33,11 @@ class VulkanPresentHook {
   // vulkan_enable_all_features: VK_NV_low_latency2 and VK_KHR_present_id (with its presentId
   // feature) are enabled where the device offers both (VulkanDevice::low_latency_nv).
   virtual bool WantsLowLatencyNv() { return false; }
+  // Asked once, likewise: VK_KHR_present_wait and VK_KHR_present_id (with their presentWait and
+  // presentId features) are enabled where the device offers both (VulkanDevice::present_wait), and
+  // every present then has an ID, so the hook can wait for presents to be shown
+  // (vkWaitForPresentKHR, from a thread of its own, on the swapchain until SwapchainRetiring).
+  virtual bool WantsPresentWait() { return false; }
   // Whether the swapchain should be made with VkSwapchainLatencyCreateInfoNV::latencyModeEnable
   // (only where the device has the extension). Asked at every paint.
   virtual bool LowLatencySwapchain() { return false; }
@@ -51,7 +56,8 @@ class VulkanPresentHook {
   struct Present {
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     bool low_latency = false;  // the swapchain was made with the low latency mode
-    // The present's VkPresentIdKHR (on a low latency swapchain; 0 none): the presenter's own count.
+    // The present's VkPresentIdKHR (on a low latency swapchain, or any with present waits; 0 none):
+    // the presenter's own count, from 1 for each swapchain.
     uint64_t present_id = 0;
     // The guest output painted: its identity (GpuSwapSource::frame_id; 0 none), and whether this
     // is its first present.

@@ -221,6 +221,9 @@ class VulkanDevice {
   // VK_NV_low_latency2 and VK_KHR_present_id enabled, with the presentId and timelineSemaphore
   // features (a present hook asked for them, present_hook.h).
   bool low_latency_nv() const { return low_latency_nv_; }
+  // VK_KHR_present_wait and VK_KHR_present_id enabled, with the presentWait and presentId features
+  // (a present hook asked for them, present_hook.h): every present then has an ID.
+  bool present_wait() const { return present_wait_; }
 
   VkDevice device() const { return device_; }
 
@@ -319,6 +322,7 @@ class VulkanDevice {
   Extensions extensions_;
   std::vector<std::string> host_extensions_;
   bool low_latency_nv_ = false;
+  bool present_wait_ = false;
 
   VkDevice device_ = nullptr;
 

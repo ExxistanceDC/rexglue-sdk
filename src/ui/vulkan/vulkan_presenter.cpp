@@ -2548,13 +2548,13 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
   present_info.pImageIndices = &swapchain_image_index;
   present_info.pResults = nullptr;
   // The present hook (present_hook.h): on a low latency swapchain each present has an ID of its
-  // own (VK_KHR_present_id), as VK_NV_low_latency2 wants.
+  // own (VK_KHR_present_id), as VK_NV_low_latency2 wants; with present waits on every swapchain.
   VulkanPresentHook* const hook = GetVulkanPresentHook();
   hook_present.swapchain = paint_context_.swapchain;
   hook_present.low_latency = paint_context_.swapchain_low_latency;
   hook_present.ui_drawers = execute_ui_drawers;
   VkPresentIdKHR present_id_info = {VK_STRUCTURE_TYPE_PRESENT_ID_KHR};
-  if (paint_context_.swapchain_low_latency) {
+  if (paint_context_.swapchain_low_latency || vulkan_device_->present_wait()) {
     hook_present.present_id = paint_context_.swapchain_next_present_id++;
     present_id_info.swapchainCount = 1;
     present_id_info.pPresentIds = &hook_present.present_id;
