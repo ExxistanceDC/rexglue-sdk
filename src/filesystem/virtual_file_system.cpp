@@ -159,10 +159,60 @@ bool PlainGuestPath(std::string_view path) {
 }
 }  // namespace
 
+bool VirtualFileSystem::FolderSet::Insert(std::string_view text) {
+  auto& texts = texts_[Hash(text)];
+  for (const std::string& t : texts) {
+    if (t == text) {
+      return false;
+    }
+  }
+  texts.emplace_back(text);
+  ++size_;
+  return true;
+}
+
+bool VirtualFileSystem::FolderSet::Erase(std::string_view text) {
+  auto it = texts_.find(Hash(text));
+  if (it == texts_.end()) {
+    return false;
+  }
+  auto& texts = it->second;
+  for (auto t = texts.begin(); t != texts.end(); ++t) {
+    if (*t == text) {
+      texts.erase(t);
+      if (texts.empty()) {
+        texts_.erase(it);
+      }
+      --size_;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool VirtualFileSystem::FolderSet::Contains(uint64_t hash, std::string_view text) const {
+  auto it = texts_.find(hash);
+  if (it == texts_.end()) {
+    return false;
+  }
+  for (const std::string& t : it->second) {
+    if (t == text) {
+      return true;
+    }
+  }
+  return false;
+}
+
 size_t VirtualFileSystem::KeptMissingFolder(std::string_view path) const {
+  // The path's folders from the shortest, as before; each folder's hash extends the one before it,
+  // so the path's bytes are hashed once in all instead of once per folder.
+  uint64_t hash = FolderSet::kBasis;
+  size_t hashed = 0;
   for (size_t pos = path.find('\\', 1); pos != std::string_view::npos;
        pos = path.find('\\', pos + 1)) {
-    if (missing_folders_.find(path.substr(0, pos)) != missing_folders_.end()) {
+    hash = FolderSet::Extend(hash, path.substr(hashed, pos - hashed));
+    hashed = pos;
+    if (missing_folders_.Contains(hash, path.substr(0, pos))) {
       return pos;
     }
   }
@@ -341,7 +391,7 @@ PathAttributes VirtualFileSystem::QueryAttributes(const std::string_view path) {
         if (answer.found) {
           ++attribute_cache_stats_.folder_mismatches;
           event.mismatch = true;
-          missing_folders_.erase(std::string(path.substr(0, kept_folder)));
+          missing_folders_.Erase(path.substr(0, kept_folder));
         }
       }
     } else if (unchanged && missing_folder) {
@@ -350,7 +400,7 @@ PathAttributes VirtualFileSystem::QueryAttributes(const std::string_view path) {
         missing_folders_.clear();
         ++attribute_cache_stats_.flushes;
       }
-      if (missing_folders_.emplace(path.substr(0, missing_folder)).second) {
+      if (missing_folders_.Insert(path.substr(0, missing_folder))) {
         ++attribute_cache_stats_.folders_kept;
       }
     } else if (unchanged) {

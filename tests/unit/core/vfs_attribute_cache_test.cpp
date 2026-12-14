@@ -4,6 +4,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -11,6 +12,7 @@
 #include <rex/filesystem/devices/host_path_device.h>
 #include <rex/filesystem/entry.h>
 #include <rex/filesystem/vfs.h>
+#include <rex/system/util/string_utils.h>
 
 using rex::X_STATUS;
 using rex::filesystem::AttributeCacheMode;
@@ -494,4 +496,91 @@ TEST_CASE("VFS missing folders: verify mode checks every path under a kept folde
   CHECK(s.folder_verified == 3);
   CHECK(s.folder_mismatches == 1);
   vfs.set_attribute_cache_mode(AttributeCacheMode::kOn);
+}
+
+// ---- The kept folders' set and the path text (the track select's layout list, ~4,100 asks a step) ----
+
+TEST_CASE("VFS FolderSet keeps exact texts, found by a hash extended along the path",
+          "[filesystem][vfs]") {
+  using FolderSet = VirtualFileSystem::FolderSet;
+  // The hash of a path's folder extended by the rest is the hash of the longer text.
+  const std::string_view path = "DLCRoot3:\\media\\dlczips\\0001_pri_65\\Media\\UI\\x.xds";
+  uint64_t h = FolderSet::kBasis;
+  size_t done = 0;
+  for (size_t pos = path.find('\\', 1); pos != std::string_view::npos; pos = path.find('\\', pos + 1)) {
+    h = FolderSet::Extend(h, path.substr(done, pos - done));
+    done = pos;
+    CHECK(h == FolderSet::Hash(path.substr(0, pos)));
+  }
+  FolderSet set;
+  CHECK(set.empty());
+  CHECK(set.Insert("dlc:\\media\\db"));
+  CHECK_FALSE(set.Insert("dlc:\\media\\db"));  // already kept
+  CHECK(set.Insert("dlc:\\Media\\DB"));         // another spelling: its own text
+  CHECK(set.size() == 2);
+  CHECK(set.Contains(FolderSet::Hash("dlc:\\media\\db"), "dlc:\\media\\db"));
+  CHECK_FALSE(set.Contains(FolderSet::Hash("dlc:\\media\\dB"), "dlc:\\media\\dB"));
+  // A hash given with another text never matches it (the texts are compared).
+  CHECK_FALSE(set.Contains(FolderSet::Hash("dlc:\\media\\db"), "dlc:\\media\\dc"));
+  CHECK(set.Erase("dlc:\\media\\db"));
+  CHECK_FALSE(set.Erase("dlc:\\media\\db"));
+  CHECK_FALSE(set.Contains(FolderSet::Hash("dlc:\\media\\db"), "dlc:\\media\\db"));
+  CHECK(set.size() == 1);
+  set.clear();
+  CHECK(set.empty());
+  CHECK_FALSE(set.Contains(FolderSet::Hash("dlc:\\Media\\DB"), "dlc:\\Media\\DB"));
+}
+
+TEST_CASE("VFS missing folders of many packages answer as a resolve does", "[filesystem][vfs]") {
+  // ~210 content packages, each asked for a picture under a folder it lacks, as the track select
+  // asks: every answer the plain resolve's, each package's folder kept once and hit after.
+  constexpr int kPackages = 210;
+  std::vector<std::unique_ptr<ScopedFolder>> folders;
+  VirtualFileSystem vfs;
+  for (int i = 0; i < kPackages; ++i) {
+    folders.push_back(std::make_unique<ScopedFolder>("pkgs"));
+    MakePackage(*folders.back());
+    Mount(vfs, *folders.back(), "\\Content\\" + std::to_string(i + 1) + "\\",
+          "DLCRoot" + std::to_string(i) + ":", false, true);
+  }
+  auto picture = [](int i, int n) {
+    return "DLCRoot" + std::to_string(i) +
+           ":\\media\\ui\\textures\\ui4\\logos\\mini_track_ribbons\\rib_sidewinder" +
+           std::to_string(n) + ".xds";
+  };
+  for (int n = 1; n <= 3; ++n) {
+    for (int i = 0; i < kPackages; ++i) {
+      const std::string path = picture(i, n);
+      INFO(path);
+      CHECK_FALSE(vfs.QueryAttributes(path).found);
+      CHECK(vfs.QueryAttributes(path) == Resolved(vfs, path));
+    }
+  }
+  const auto s = vfs.attribute_cache_stats();
+  CHECK(s.folders_kept == kPackages);              // DLCRoot<i>:\media\ui, once each
+  CHECK(s.folder_hits == kPackages * (3 * 2 - 1));  // every ask after the first of each package
+  // What exists is still found, in every package.
+  for (int i = 0; i < kPackages; i += 37) {
+    CheckAll(vfs, {"DLCRoot" + std::to_string(i) + ":\\media\\audio\\a.bin"});
+    CHECK(vfs.QueryAttributes("DLCRoot" + std::to_string(i) + ":\\media\\audio\\a.bin").found);
+  }
+}
+
+TEST_CASE("TrimmedPathInto gives TranslateAnsiPath's text without a heap string", "[filesystem]") {
+  char buffer[16];
+  std::string overflow;
+  for (std::string_view raw :
+       {"", " ", "\t\r\n ", "game:\\a.bin", "  game:\\a.bin\t", "game:\\a b.bin", " x ",
+        "0123456789abcdef", " 0123456789abcde", "0123456789abcdefg", "  0123456789abcdefgh  "}) {
+    INFO(std::string(raw));
+    overflow.clear();
+    const std::string_view got = rex::system::util::TrimmedPathInto(raw, buffer, overflow);
+    CHECK(got == rex::string::trim_string(raw));
+    // Held by the buffer when the untrimmed text fits it, else by the overflow string.
+    if (raw.size() <= sizeof(buffer)) {
+      CHECK(overflow.empty());
+    } else {
+      CHECK(got.data() >= overflow.data());
+    }
+  }
 }

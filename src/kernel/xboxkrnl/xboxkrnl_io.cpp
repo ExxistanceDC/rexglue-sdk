@@ -549,8 +549,13 @@ u32 NtRemoveIoCompletion_entry(u32 handle, mapped_u32 key_context, mapped_u32 ap
 u32 NtQueryFullAttributesFile_entry(ppc_ptr_t<X_OBJECT_ATTRIBUTES> obj_attribs,
                                     ppc_ptr_t<X_FILE_NETWORK_OPEN_INFORMATION> file_info) {
   auto object_name = REX_KERNEL_MEMORY()->TranslateVirtual<X_ANSI_STRING*>(obj_attribs->name_ptr);
-  auto path_str = util::TranslateAnsiPath(REX_KERNEL_MEMORY(), object_name);
-  REXKRNL_IMPORT_TRACE("NtQueryFullAttributesFile", "path={}", path_str);
+  // The path's text once, on the stack (a menu step can ask thousands of times): the same text
+  // TranslateAnsiPath gave, which this read twice into two heap strings.
+  char path_buffer[512];
+  std::string path_overflow;
+  const std::string_view target_path =
+      util::TranslateAnsiPathInto(REX_KERNEL_MEMORY(), object_name, path_buffer, path_overflow);
+  REXKRNL_IMPORT_TRACE("NtQueryFullAttributesFile", "path={}", target_path);
 
   object_ref<XFile> root_file;
   if (obj_attribs->root_directory != 0xFFFFFFFD &&  // ObDosDevices
@@ -560,8 +565,6 @@ u32 NtQueryFullAttributesFile_entry(ppc_ptr_t<X_OBJECT_ATTRIBUTES> obj_attribs,
     assert_true(root_file->type() == XObject::Type::File);
     assert_always();
   }
-
-  auto target_path = util::TranslateAnsiPath(REX_KERNEL_MEMORY(), object_name);
 
   // Enforce that the path is ASCII.
   if (!IsValidPath(target_path, false)) {

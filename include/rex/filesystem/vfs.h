@@ -188,12 +188,46 @@ class VirtualFileSystem {
     using is_transparent = void;
     size_t operator()(std::string_view s) const { return std::hash<std::string_view>{}(s); }
   };
+
+ public:
+  /// The kept missing folders: a set of exact texts, looked up by a hash the caller extends one
+  /// folder at a time along a path (FNV-1a over the bytes), so a lookup of every folder of a path
+  /// reads each byte of it once. Equal texts only: a hash shared by two texts compares the texts.
+  class FolderSet {
+   public:
+    static constexpr uint64_t kBasis = 14695981039346656037ull;
+    static uint64_t Extend(uint64_t hash, std::string_view bytes) {
+      for (const char c : bytes) {
+        hash = (hash ^ static_cast<unsigned char>(c)) * 1099511628211ull;
+      }
+      return hash;
+    }
+    static uint64_t Hash(std::string_view text) { return Extend(kBasis, text); }
+    /// @p text kept; false when it already was.
+    bool Insert(std::string_view text);
+    /// @p text dropped; false when it was not kept.
+    bool Erase(std::string_view text);
+    /// Whether @p text is kept, @p hash being Hash(text).
+    bool Contains(uint64_t hash, std::string_view text) const;
+    bool empty() const { return size_ == 0; }
+    size_t size() const { return size_; }
+    void clear() {
+      texts_.clear();
+      size_ = 0;
+    }
+
+   private:
+    std::unordered_map<uint64_t, std::vector<std::string>> texts_;
+    size_t size_ = 0;
+  };
+
+ private:
   std::atomic<AttributeCacheMode> attribute_cache_mode_{AttributeCacheMode::kOn};
   std::function<void(const AttributeQueryEvent&)> attribute_query_observer_;
   std::mutex attribute_cache_mutex_;  // the members below
   std::unordered_map<std::string, PathAttributes, PathHash, std::equal_to<>> attribute_cache_;
   // Folders (exact text) no path under which exists; QueryAttributes says when one is kept.
-  std::unordered_set<std::string, PathHash, std::equal_to<>> missing_folders_;
+  FolderSet missing_folders_;
   std::atomic<bool> missing_folder_cache_{true};
   uint64_t attribute_cache_generation_ = 0;
   AttributeCacheStats attribute_cache_stats_;
