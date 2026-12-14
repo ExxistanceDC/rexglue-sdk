@@ -695,13 +695,16 @@ X_STATUS VirtualFileSystem::OpenFileLocked(Entry* root_entry, const std::string_
       return X_STATUS_FILE_IS_A_DIRECTORY;
     }
 
-    // If the cached entry does not exist on host anymore, invalidate it.
-    if (parent_entry) {
+    // If the cached entry does not exist on host anymore, invalidate it. (The error_code form: a
+    // host that cannot be asked keeps the entry, where the throwing form left through guest code.)
+    // An entry a File still holds stays (its Files point at it); a create then makes the host
+    // file again under it (Truncate), an open finds none.
+    if (parent_entry && entry->open_files() == 0) {
       const auto* host_path_entry = dynamic_cast<const HostPathEntry*>(parent_entry);
       if (host_path_entry) {
         const auto file_path = host_path_entry->host_path() / rex::to_path(entry->name());
-        if (!std::filesystem::exists(file_path)) {
-          entry->Delete();
+        std::error_code exists_ec;
+        if (!std::filesystem::exists(file_path, exists_ec) && !exists_ec && entry->Delete()) {
           entry = nullptr;
         }
       }

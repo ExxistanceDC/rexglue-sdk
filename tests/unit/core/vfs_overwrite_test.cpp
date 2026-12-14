@@ -122,3 +122,97 @@ TEST_CASE("VFS overwrite of a file held open by a reader keeps the file", "[file
 
   CHECK(std::filesystem::exists(store.host_path()));
 }
+
+// A file removed on the host behind the VFS (by another program, or by the host side of the
+// runtime) leaves its entry in the tree. The next open finds the host file gone and drops the
+// entry; it must then make the file anew. The case that found it: Forza Motorsport 4's BigShot
+// writes CACHE:\ForzaBigshot.bmp (CreateFile, CREATE_ALWAYS = kOverwriteIf), the port turns it
+// into a PNG and removes the BMP on the host; the second BigShot's create was refused (0xC0000022)
+// because the old entry stayed and CreateEntry took the name as taken.
+TEST_CASE("VFS makes again a file removed on the host behind its back", "[filesystem][vfs]") {
+  ScopedStore store;
+  for (int round = 0; round < 3; ++round) {
+    INFO("round " << round);
+    REQUIRE(std::filesystem::remove(store.host_path()));
+
+    rex::filesystem::File* writer = nullptr;
+    FileAction action = FileAction::kDoesNotExist;
+    REQUIRE(store.vfs().OpenFile(nullptr, kGuestPath, FileDisposition::kOverwriteIf,
+                                 FileAccess::kGenericWrite, false, true, &writer,
+                                 &action) == X_STATUS_SUCCESS);
+    REQUIRE(writer != nullptr);
+    CHECK(action == FileAction::kCreated);
+    const std::array<uint8_t, 2> payload{'C', uint8_t('0' + round)};
+    size_t written = 0;
+    REQUIRE(writer->WriteSync(std::span<const uint8_t>(payload), 0, &written) == X_STATUS_SUCCESS);
+    writer->Destroy();
+    CHECK(std::filesystem::file_size(store.host_path()) == payload.size());
+  }
+}
+
+TEST_CASE("VFS makes again a file removed on the host while a File holds it", "[filesystem][vfs]") {
+  ScopedStore store;
+  rex::filesystem::File* reader = nullptr;
+  FileAction action = FileAction::kDoesNotExist;
+  REQUIRE(store.vfs().OpenFile(nullptr, kGuestPath, FileDisposition::kOpen,
+                               FileAccess::kGenericRead, false, true, &reader,
+                               &action) == X_STATUS_SUCCESS);
+  // The device shares delete, so the host removes the name at once (POSIX semantics on Windows).
+  REQUIRE(std::filesystem::remove(store.host_path()));
+
+  rex::filesystem::File* writer = nullptr;
+  REQUIRE(store.vfs().OpenFile(nullptr, kGuestPath, FileDisposition::kOverwriteIf,
+                               FileAccess::kGenericWrite, false, true, &writer,
+                               &action) == X_STATUS_SUCCESS);
+  const std::array<uint8_t, 1> payload{'N'};
+  size_t written = 0;
+  REQUIRE(writer->WriteSync(std::span<const uint8_t>(payload), 0, &written) == X_STATUS_SUCCESS);
+  // The reader still reads the file it opened, not the new one.
+  std::array<uint8_t, 8> buffer{};
+  size_t read = 0;
+  CHECK(reader->ReadSync(std::span<uint8_t>(buffer), 0, &read) == X_STATUS_SUCCESS);
+  CHECK(read == kOriginal.size());
+  reader->Destroy();
+  writer->Destroy();
+  CHECK(std::filesystem::file_size(store.host_path()) == payload.size());
+}
+
+TEST_CASE("VFS open of a file removed on the host fails, then a create succeeds",
+          "[filesystem][vfs]") {
+  ScopedStore store;
+  REQUIRE(std::filesystem::remove(store.host_path()));
+
+  rex::filesystem::File* file = nullptr;
+  FileAction action = FileAction::kOpened;
+  CHECK(store.vfs().OpenFile(nullptr, kGuestPath, FileDisposition::kOpen, FileAccess::kGenericRead,
+                             false, true, &file, &action) == X_STATUS_NO_SUCH_FILE);
+  CHECK(action == FileAction::kDoesNotExist);
+  CHECK(store.vfs().ResolvePath(kGuestPath) == nullptr);
+
+  REQUIRE(store.vfs().OpenFile(nullptr, kGuestPath, FileDisposition::kCreate,
+                               FileAccess::kGenericWrite, false, true, &file,
+                               &action) == X_STATUS_SUCCESS);
+  CHECK(action == FileAction::kCreated);
+  file->Destroy();
+  CHECK(std::filesystem::exists(store.host_path()));
+}
+
+TEST_CASE("VFS makes again a directory removed on the host behind its back", "[filesystem][vfs]") {
+  ScopedStore store;
+  constexpr std::string_view kFolder = "test:\\folder";
+  const auto host_folder = store.host_path().parent_path() / "folder";
+
+  rex::filesystem::File* dir = nullptr;
+  FileAction action = FileAction::kDoesNotExist;
+  REQUIRE(store.vfs().OpenFile(nullptr, kFolder, FileDisposition::kCreate, FileAccess::kGenericRead,
+                               true, false, &dir, &action) == X_STATUS_SUCCESS);
+  dir->Destroy();
+  REQUIRE(std::filesystem::is_directory(host_folder));
+  REQUIRE(std::filesystem::remove(host_folder));
+
+  REQUIRE(store.vfs().OpenFile(nullptr, kFolder, FileDisposition::kCreate, FileAccess::kGenericRead,
+                               true, false, &dir, &action) == X_STATUS_SUCCESS);
+  CHECK(action == FileAction::kCreated);
+  dir->Destroy();
+  CHECK(std::filesystem::is_directory(host_folder));
+}

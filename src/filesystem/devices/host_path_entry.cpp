@@ -147,16 +147,18 @@ bool HostPathEntry::DeleteEntryInternal(Entry* entry) {
   std::error_code ec;  // avoid exception on remove/remove_all failure
   if (entry->attributes() & kFileAttributeDirectory) {
     // Delete entire directory and contents.
-    auto removed = std::filesystem::remove_all(full_path, ec);
-    if (removed < 1 || removed == static_cast<std::uintmax_t>(-1)) {
-      return false;
-    }
+    std::filesystem::remove_all(full_path, ec);
+  } else if (std::filesystem::is_directory(full_path, ec)) {
+    return false;  // a directory on the host where the tree holds a file: kept
   } else {
     // Delete file.
-    if (std::filesystem::is_directory(full_path, ec) || !std::filesystem::remove(full_path, ec)) {
-      return false;
-    }
+    std::filesystem::remove(full_path, ec);
   }
+  // Deleted when the host no longer has it. That includes a host file already gone, removed
+  // behind the VFS (by another program, or by the host side of the runtime): its entry is dropped
+  // here like any other. Refusing it ("nothing removed") left the entry in the tree, so the open
+  // that found the host file missing went on to create the name anew and CreateEntry, finding
+  // the old entry, refused it (X_STATUS_ACCESS_DENIED) - every create of that name, until restart.
   return std::filesystem::status(full_path, ec).type() == std::filesystem::file_type::not_found;
 }
 
