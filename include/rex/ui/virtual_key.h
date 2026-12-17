@@ -42,6 +42,11 @@ enum class VirtualKey : uint16_t {
   kBack = 0x08,  // Backspace.
   kTab = 0x09,
 
+  // Not Windows virtual keys (0x0A and 0x0B are reserved there): the mouse wheel's notches, which the keyboard and
+  // mouse driver turns into momentary presses of these two (input/mnk/wheel_presses.h).
+  kMouseWheelUp = 0x0A,
+  kMouseWheelDown = 0x0B,
+
   kClear = 0x0C,
   kReturn = 0x0D,  // Enter.
 

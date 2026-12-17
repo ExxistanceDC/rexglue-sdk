@@ -164,6 +164,29 @@ bool TokenPressed(const bool (&key_down)[256], std::string_view token, uint8_t l
 
 std::atomic<bool> mouse_look_active{true};
 
+// The wheel presses' clock (wheel_presses.h): seconds.
+double WheelClock() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// The virtual key of a mouse button, kNone for none.
+VirtualKey MouseButtonKey(rex::ui::MouseEvent::Button button) {
+  switch (button) {
+    case rex::ui::MouseEvent::Button::kLeft:
+      return VirtualKey::kLButton;
+    case rex::ui::MouseEvent::Button::kRight:
+      return VirtualKey::kRButton;
+    case rex::ui::MouseEvent::Button::kMiddle:
+      return VirtualKey::kMButton;
+    case rex::ui::MouseEvent::Button::kX1:
+      return VirtualKey::kXButton1;
+    case rex::ui::MouseEvent::Button::kX2:
+      return VirtualKey::kXButton2;
+    default:
+      return VirtualKey::kNone;
+  }
+}
+
 std::mutex mapper_mutex;
 MnkPadMapper pad_mapper;  // under mapper_mutex
 
@@ -500,6 +523,7 @@ X_RESULT MnkInputDriver::GetDeviceState(DeviceId id, X_INPUT_STATE* out_state) {
     MnkPad pad;
     {
       std::lock_guard lock(state_mutex_);
+      AdvanceWheelLocked();
       const auto now = std::chrono::steady_clock::now();
       MnkFrame frame;
       frame.key_down = key_down_;
@@ -513,6 +537,7 @@ X_RESULT MnkInputDriver::GetDeviceState(DeviceId id, X_INPUT_STATE* out_state) {
       mouse_dx_ = 0.0f;
       mouse_dy_ = 0.0f;
       pad = mapper(frame);
+      wheel_presses_.Seen();
       packet_number_++;
       if (out_state) {
         out_state->packet_number = packet_number_;
@@ -531,6 +556,8 @@ X_RESULT MnkInputDriver::GetDeviceState(DeviceId id, X_INPUT_STATE* out_state) {
   }
 
   std::lock_guard lock(state_mutex_);
+  AdvanceWheelLocked();
+  wheel_presses_.Seen();  // the keys are read below, under this lock
   const ClaimedModifiers claimed = ClaimedByBinds();
   auto pressed = [this, &claimed](const std::string& keys) {
     return IsBindPressed(key_down_, keys, claimed);
@@ -715,6 +742,19 @@ void MnkInputDriver::RefreshBoundKeystrokesLocked() {
   }
 }
 
+void MnkInputDriver::AdvanceWheelLocked(int32_t scroll) {
+  const double now = WheelClock();
+  const bool changed = scroll ? wheel_presses_.Scroll(scroll, now) : wheel_presses_.Advance(now);
+  if (!changed) {
+    return;
+  }
+  SetKeyState(static_cast<uint16_t>(VirtualKey::kMouseWheelUp),
+              wheel_presses_.Down(WheelPresses::kUp));
+  SetKeyState(static_cast<uint16_t>(VirtualKey::kMouseWheelDown),
+              wheel_presses_.Down(WheelPresses::kDown));
+  RefreshBoundKeystrokesLocked();
+}
+
 void MnkInputDriver::QueueMouseCaptureUpdate(bool should_capture) {
   mouse_capture_requested_.store(should_capture, std::memory_order_relaxed);
   bool already_queued = false;
@@ -863,18 +903,8 @@ void MnkInputDriver::OnMouseDown(rex::ui::MouseEvent& e) {
   if (!IsEnabled() || !has_focus_)
     return;
   std::lock_guard lock(state_mutex_);
-  switch (e.button()) {
-    case rex::ui::MouseEvent::Button::kLeft:
-      SetKeyState(static_cast<uint16_t>(VirtualKey::kLButton), true);
-      break;
-    case rex::ui::MouseEvent::Button::kRight:
-      SetKeyState(static_cast<uint16_t>(VirtualKey::kRButton), true);
-      break;
-    case rex::ui::MouseEvent::Button::kMiddle:
-      SetKeyState(static_cast<uint16_t>(VirtualKey::kMButton), true);
-      break;
-    default:
-      break;
+  if (const VirtualKey vk = MouseButtonKey(e.button()); vk != VirtualKey::kNone) {
+    SetKeyState(static_cast<uint16_t>(vk), true);
   }
   RefreshBoundKeystrokesLocked();
 }
@@ -883,20 +913,18 @@ void MnkInputDriver::OnMouseUp(rex::ui::MouseEvent& e) {
   if (!IsEnabled())
     return;
   std::lock_guard lock(state_mutex_);
-  switch (e.button()) {
-    case rex::ui::MouseEvent::Button::kLeft:
-      SetKeyState(static_cast<uint16_t>(VirtualKey::kLButton), false);
-      break;
-    case rex::ui::MouseEvent::Button::kRight:
-      SetKeyState(static_cast<uint16_t>(VirtualKey::kRButton), false);
-      break;
-    case rex::ui::MouseEvent::Button::kMiddle:
-      SetKeyState(static_cast<uint16_t>(VirtualKey::kMButton), false);
-      break;
-    default:
-      break;
+  if (const VirtualKey vk = MouseButtonKey(e.button()); vk != VirtualKey::kNone) {
+    SetKeyState(static_cast<uint16_t>(vk), false);
   }
   RefreshBoundKeystrokesLocked();
+}
+
+void MnkInputDriver::OnMouseWheel(rex::ui::MouseEvent& e) {
+  // Passthrough has no binds to press.
+  if (!IsEnabled() || !has_focus_ || IsPassthroughEnabled())
+    return;
+  std::lock_guard lock(state_mutex_);
+  AdvanceWheelLocked(e.scroll_y());
 }
 
 void MnkInputDriver::OnMouseMove(rex::ui::MouseEvent& e) {
@@ -931,6 +959,7 @@ void MnkInputDriver::OnLostFocus(rex::ui::UISetupEvent&) {
   {
     std::lock_guard lock(state_mutex_);
     std::memset(key_down_, 0, sizeof(key_down_));
+    wheel_presses_.Clear();
     // Releases landing on another window never arrive here as key-ups.
     RefreshBoundKeystrokesLocked();
     mouse_dx_ = 0.0f;

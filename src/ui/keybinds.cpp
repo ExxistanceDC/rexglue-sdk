@@ -141,6 +141,11 @@ static const std::unordered_map<std::string, VirtualKey> kKeyNames = {
     {"LMB", VirtualKey::kLButton},
     {"RMB", VirtualKey::kRButton},
     {"MMB", VirtualKey::kMButton},
+    {"X1", VirtualKey::kXButton1},  // the side buttons: "back"
+    {"X2", VirtualKey::kXButton2},  // and "forward"
+    // The wheel's notches, momentary presses (input/mnk/wheel_presses.h).
+    {"WheelUp", VirtualKey::kMouseWheelUp},
+    {"WheelDown", VirtualKey::kMouseWheelDown},
 };
 
 VirtualKey ParseVirtualKey(std::string_view name) {

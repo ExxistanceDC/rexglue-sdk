@@ -12,6 +12,7 @@
 
 #include <rex/input/input_driver.h>
 #include <rex/input/mnk/bind_modifiers.h>
+#include <rex/input/mnk/wheel_presses.h>
 #include <rex/ui/window.h>
 #include <rex/ui/window_listener.h>
 
@@ -33,7 +34,8 @@ bool IsMouseLookActive();
 // screen (driving, menus, a free camera). Given to the mapper on every read of the device, under
 // the driver's lock (the mapper must not read input itself).
 struct MnkFrame {
-  const bool* key_down = nullptr;  // 256 entries, indexed by ui::VirtualKey (mouse buttons too)
+  const bool* key_down = nullptr;  // 256 entries, indexed by ui::VirtualKey (mouse buttons, the side buttons X1 / X2
+                                   // and the wheel's notches as momentary presses too: wheel_presses.h)
   double seconds = 0.0;            // since the previous read, by the clock (0 on the first)
   float mouse_dx = 0.0f;           // pointer motion since the previous read, in pixels
   float mouse_dy = 0.0f;
@@ -82,6 +84,7 @@ class MnkInputDriver final : public InputDriver,
   void OnMouseDown(rex::ui::MouseEvent& e) override;
   void OnMouseUp(rex::ui::MouseEvent& e) override;
   void OnMouseMove(rex::ui::MouseEvent& e) override;
+  void OnMouseWheel(rex::ui::MouseEvent& e) override;
 
   // WindowListener
   void OnClosing(rex::ui::UIEvent& e) override;
@@ -101,6 +104,9 @@ class MnkInputDriver final : public InputDriver,
   /// keystroke for each pad button that changed. Call with state_mutex_ held
   /// after any key or mouse button moves.
   void RefreshBoundKeystrokesLocked();
+  /// Brings the wheel's two keys in key_down_ up to now (wheel_presses_): before a read,
+  /// and with a wheel event's `scroll`. Call with state_mutex_ held.
+  void AdvanceWheelLocked(int32_t scroll = 0);
 
   // Called from the guest thread. The rest of the capture path stays on the UI
   // thread, since every Window call in it reaches SDL.
@@ -133,6 +139,10 @@ class MnkInputDriver final : public InputDriver,
   // Filled on the UI thread, drained on the guest thread, hence the lock.
   float mouse_dx_ = 0.0f;
   float mouse_dy_ = 0.0f;
+
+  // The wheel's notches as momentary presses of kMouseWheelUp / kMouseWheelDown in
+  // key_down_. Under state_mutex_.
+  WheelPresses wheel_presses_;
 
   // UI thread only.
   int32_t prev_mouse_x_ = 0;

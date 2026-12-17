@@ -532,6 +532,15 @@ void ImGuiDrawer::OnMouseDown(MouseEvent& e) {
       button = 1;
       break;
     }
+    // The side buttons: ImGui's extra buttons, so a page can read them as keys.
+    case rex::ui::MouseEvent::Button::kX1: {
+      button = 3;
+      break;
+    }
+    case rex::ui::MouseEvent::Button::kX2: {
+      button = 4;
+      break;
+    }
     default: {
       // Ignored.
       break;
@@ -562,6 +571,15 @@ void ImGuiDrawer::OnMouseUp(MouseEvent& e) {
     }
     case rex::ui::MouseEvent::Button::kRight: {
       button = 1;
+      break;
+    }
+    // The side buttons: ImGui's extra buttons, so a page can read them as keys.
+    case rex::ui::MouseEvent::Button::kX1: {
+      button = 3;
+      break;
+    }
+    case rex::ui::MouseEvent::Button::kX2: {
+      button = 4;
       break;
     }
     default: {
