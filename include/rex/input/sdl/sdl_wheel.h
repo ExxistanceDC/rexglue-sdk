@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <rex/input/input_driver.h>
+#include <rex/input/wheel_layout.h>
 
 #include <SDL3/SDL.h>
 
@@ -27,6 +28,9 @@ class SdlWheel {
   /// A device to open as a wheel: one SDL knows as a wheel on a route that has no gamepad layout of
   /// its own, or the device named by wheel_device.
   static bool IsWheel(SDL_JoystickID instance_id);
+  /// A device SDL knows as a wheel that is in its Xbox mode (an XInput-class route): it stays a
+  /// pad, without force feedback.
+  static bool IsXboxModeWheel(SDL_JoystickID instance_id);
   /// A separate pedal set or shifter named by wheel_pedals_device / wheel_shifter_device.
   static bool IsPedals(SDL_JoystickID instance_id);
   static bool IsShifter(SDL_JoystickID instance_id);
@@ -71,16 +75,28 @@ class SdlWheel {
     bool changed = false;
     bool run = false;      // what the guest asks
     bool running = false;  // what the wheel was told
+    // Flush's own: a failed create waits before the next try; each failure kind logs once until
+    // it next succeeds.
+    uint64_t retry_ms = 0;
+    bool create_failed = false;
+    bool update_failed = false;
+    bool run_failed = false;
+    bool restarted = false;  // started again after the wheel said it had stopped
   };
-  // Where one pedal reads from; a pedal's rest decides its direction (see wheel_pedals_inverted).
+  // One pedal: its axis, and the reader that decides its direction (see PedalReader).
   struct PedalAxis {
-    bool known = false;
-    bool inverted = false;
+    int axis = -1;
+    wheel::PedalReader reader;
+    bool waiting_logged = false;
   };
 
   SdlWheel() = default;
-  float ReadPedal(SDL_Joystick* joystick, int axis, PedalAxis& pedal) const;
+  // The axes and buttons from the settings the user set, else the wheel's known layout, else the
+  // generic one; again when a setting changes.
+  void ResolveLayout();
+  float ReadPedal(SDL_Joystick* joystick, size_t which);
   void LogChanges(SDL_Joystick* joystick);
+  void CheckEffectsPlaying(uint64_t now_ms);
 
   SDL_Joystick* joystick_ = nullptr;
   SDL_Joystick* pedals_ = nullptr;
@@ -94,9 +110,14 @@ class SdlWheel {
   std::string backend_;
   uint16_t vendor_ = 0;
   uint16_t product_ = 0;
+  const wheel::Layout* layout_ = nullptr;  // the known wheel's, else the generic one
+  uint64_t opened_ms_ = 0;                 // SDL_GetTicks when opened
+  uint64_t settings_generation_ = ~0ull;   // rex::cvar::ValueGeneration at the last ResolveLayout
+  std::string resolved_key_;               // what ResolveLayout last set up
 
+  int steering_axis_ = 0;
   std::array<PedalAxis, 4> pedal_axes_ = {};
-  std::vector<int> button_map_;  // per wheel button: the X_INPUT_GAMEPAD button, or 0
+  std::vector<uint16_t> button_map_;  // per wheel button: the X_INPUT_GAMEPAD button, or 0
   std::array<int, 9> gear_buttons_ = {};  // [0] reverse, [1-8] gears: a shifter button, or -1
   bool has_gears_ = false;
 
@@ -106,6 +127,12 @@ class SdlWheel {
   bool active_ = true;
   bool holding_ = false;  // Flush's: the wheel was told to stop for an inactive window
   std::atomic<bool> flush_queued_{false};
+  // Flush's: SDL's haptic features, the last check that the running effects still play, and
+  // whether the driver's answer to that check can be trusted.
+  uint32_t features_ = 0;
+  uint64_t status_checked_ms_ = 0;
+  bool status_unreliable_ = false;
+  uint32_t missing_types_logged_ = 0;  // bit per WheelEffectType the wheel lacks, logged
 
   // input_wheel_log: the last raw values logged.
   std::vector<int16_t> logged_axes_;

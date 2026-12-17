@@ -6,6 +6,7 @@ add_library(rexinput OBJECT
     device_assignment.cpp
     dualsense.cpp
     state_merge.cpp
+    wheel_layout.cpp
     mnk/mnk_input_driver.cpp
     nop/nop_input_driver.cpp
 )

@@ -981,6 +981,14 @@ void SDLInputDriver::OnJoystickDeviceAddedLocked(const SDL_Event& event) {
     }
     return;
   }
+  if (SdlWheel::IsXboxModeWheel(id)) {
+    // A Logitech G920 / G923 for Xbox comes up like this until Logitech G HUB switches it to its
+    // PC mode (a new product id, opened as a force-feedback wheel).
+    REXLOG_INFO(
+        "Wheel: \"{}\" ({:04x}:{:04x}) is in its Xbox mode: it reads as a pad, without force "
+        "feedback.",
+        name ? name : "?", SDL_GetJoystickVendorForID(id), SDL_GetJoystickProductForID(id));
+  }
   if (SdlWheel::IsPedals(id) || SdlWheel::IsShifter(id)) {
     SDL_Joystick* joystick = SDL_OpenJoystick(id);
     if (!joystick) {
