@@ -193,7 +193,22 @@ class ContentManager {
     path_override_ = std::move(path_override);
   }
 
+  // The content shared by every profile (XUID 0: Marketplace content, InstallContent's packages) can
+  // live under a root of its own: <shared_root>/0000000000000000/... in place of
+  // content_root/0000000000000000/... Empty (the default) keeps it under content_root. Set it before
+  // the title runs.
+  void SetSharedContentRoot(std::filesystem::path shared_root) {
+    shared_root_ = std::move(shared_root);
+  }
+  const std::filesystem::path& shared_content_root() const {
+    return shared_root_.empty() ? root_path_ : shared_root_;
+  }
+
  private:
+  // The root a XUID's content lives under: shared_root_ for XUID 0 when one is set.
+  const std::filesystem::path& RootFor(uint64_t xuid) const {
+    return xuid == 0 ? shared_content_root() : root_path_;
+  }
   std::filesystem::path ResolvePackageRoot(uint64_t xuid, XContentType content_type,
                                            uint32_t title_id = -1);
   std::filesystem::path ResolvePackagePath(uint64_t xuid, const XCONTENT_AGGREGATE_DATA& data);
@@ -209,6 +224,7 @@ class ContentManager {
 
   KernelState* kernel_state_;
   std::filesystem::path root_path_;
+  std::filesystem::path shared_root_;
   PackagePathOverride path_override_;
 
   // TODO(benvanik): remove use of global lock, it's bad here!

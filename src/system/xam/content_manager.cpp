@@ -111,8 +111,8 @@ std::filesystem::path ContentManager::ResolvePackageRoot(uint64_t xuid, XContent
   auto content_type_str = fmt::format("{:08X}", uint32_t(content_type));
 
   // Package root path:
-  // content_root/xuid/title_id/content_type/
-  return root_path_ / xuid_str / title_id_str / content_type_str;
+  // content_root/xuid/title_id/content_type/ (XUID 0: the shared root, when set)
+  return RootFor(xuid) / xuid_str / title_id_str / content_type_str;
 }
 
 std::filesystem::path ContentManager::ResolvePackagePath(uint64_t xuid,
@@ -152,8 +152,8 @@ std::filesystem::path ContentManager::ResolvePackageHeaderPath(const std::string
   std::string final_name = std::string(file_name) + ".header";
 
   // Header root path:
-  // content_root/xuid/title_id/Headers/content_type/filename.header
-  return root_path_ / xuid_str / title_id_str / kGameContentHeaderDirName / content_type_str /
+  // content_root/xuid/title_id/Headers/content_type/filename.header (XUID 0: the shared root, when set)
+  return RootFor(xuid) / xuid_str / title_id_str / kGameContentHeaderDirName / content_type_str /
          final_name;
 }
 
