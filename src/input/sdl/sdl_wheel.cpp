@@ -10,7 +10,9 @@
  * holds the number of gears in its high byte when there is a shifter.
  *
  * Which joystick axis and button is which comes from the settings the user set, else from the
- * wheel's known layout (rex/input/wheel_layout.h), else from the settings' defaults.
+ * wheel's known layout (rex/input/wheel_layout.h), else from the generic one; a layout places the
+ * axes by what the device says they are (ReadAxisUsages), or by number when that can't be read. A
+ * separate pedal set, when one is joined, gives the pedals.
  *
  * @license     BSD 3-Clause License
  *              See LICENSE file in the project root for full license text.
@@ -118,6 +120,53 @@ std::string BackendOf(SDL_GUID guid) {
 
 bool IsXboxClassBackend(const std::string& backend) {
   return backend == "XInput" || backend == "WGI" || backend == "GameInput";
+}
+
+// The route SDL reads a device through, for the known layouts' axis numbers: its HIDAPI driver,
+// else the system's own (DirectInput on Windows, evdev on Linux).
+wheel::Route RouteOf(const std::string& backend) {
+  if (backend == "HIDAPI") {
+    return wheel::Route::kHidapi;
+  }
+#if defined(_WIN32)
+  return wheel::Route::kDirectInput;
+#else
+  return wheel::Route::kEvdev;
+#endif
+}
+
+// The joystick's axes as the device describes them, in SDL's order; empty (with the reason in
+// *note) when they can't be read or don't match the axes SDL has.
+std::vector<wheel::AxisUsage> DescribedAxes(SDL_Joystick* joystick, std::string* note) {
+  const std::string backend = BackendOf(SDL_GetJoystickGUID(joystick));
+  if (backend != "system") {
+    *note = "SDL reads it through its " + backend + " driver, which numbers the axes itself";
+    return {};
+  }
+  const char* path = SDL_GetJoystickPath(joystick);
+  std::vector<wheel::AxisUsage> usages = ReadAxisUsages(
+      path, SDL_GetJoystickVendor(joystick), SDL_GetJoystickProduct(joystick), note);
+  const int axes = SDL_GetNumJoystickAxes(joystick);
+  if (usages.empty()) {
+    *note += ", no axes listed";
+    return {};
+  }
+  if (static_cast<int>(usages.size()) != axes) {
+    *note += ", " + std::to_string(usages.size()) + " axes where SDL has " + std::to_string(axes);
+    return {};
+  }
+  return usages;
+}
+
+void LogDescribedAxes(const char* what, const std::vector<wheel::AxisUsage>& usages,
+                      const std::string& note) {
+  if (usages.empty()) {
+    REXLOG_INFO("Wheel: the {}'s axes could not be read ({}); the layout's axis numbers are used.",
+                what, note);
+  } else {
+    REXLOG_INFO("Wheel: the {}'s axes as it describes them ({}): {}.", what, note,
+                wheel::DescribeUsages(usages));
+  }
 }
 
 // Calls `use(name, number)` per "name=number" of a comma-separated list.
@@ -243,16 +292,32 @@ SDL_HapticEffect ToSdlEffect(const WheelEffect& effect) {
 
 }  // namespace
 
-bool SdlWheel::IsWheel(SDL_JoystickID instance_id) {
+wheel::DeviceClass SdlWheel::Classify(SDL_JoystickID instance_id) {
   if (Names(REXCVAR_GET(wheel_device), instance_id)) {
-    return true;
+    return {wheel::DeviceKind::kWheel, "named by wheel_device"};
   }
-  if (SDL_GetJoystickTypeForID(instance_id) != SDL_JOYSTICK_TYPE_WHEEL) {
-    return false;
+  if (Names(REXCVAR_GET(wheel_pedals_device), instance_id)) {
+    return {wheel::DeviceKind::kPedals, "named by wheel_pedals_device"};
   }
+  const SDL_JoystickType type = SDL_GetJoystickTypeForID(instance_id);
+  const std::string backend = BackendOf(SDL_GetJoystickGUIDForID(instance_id));
+  const char* name = SDL_GetJoystickNameForID(instance_id);
+  wheel::DeviceFacts facts;
+  facts.vendor = SDL_GetJoystickVendorForID(instance_id);
+  facts.product = SDL_GetJoystickProductForID(instance_id);
+  facts.name = name ? name : "";
+  facts.sdl_wheel = type == SDL_JOYSTICK_TYPE_WHEEL;
+  facts.sdl_other_type = type != SDL_JOYSTICK_TYPE_WHEEL && type != SDL_JOYSTICK_TYPE_UNKNOWN;
   // A wheel in its Xbox mode already reads as an XInput pad with a wheel's subtype. SDL has no
   // force feedback for it, and its layout is the pad's: left on the gamepad path.
-  return !IsXboxClassBackend(BackendOf(SDL_GetJoystickGUIDForID(instance_id)));
+  facts.xbox_route = IsXboxClassBackend(backend);
+  facts.virtual_device = backend == "Virtual";
+  facts.gamepad = SDL_IsGamepad(instance_id);
+  return wheel::ClassifyDevice(facts);
+}
+
+bool SdlWheel::IsWheel(SDL_JoystickID instance_id) {
+  return Classify(instance_id).kind == wheel::DeviceKind::kWheel;
 }
 
 bool SdlWheel::IsXboxModeWheel(SDL_JoystickID instance_id) {
@@ -261,14 +326,15 @@ bool SdlWheel::IsXboxModeWheel(SDL_JoystickID instance_id) {
 }
 
 bool SdlWheel::IsPedals(SDL_JoystickID instance_id) {
-  return Names(REXCVAR_GET(wheel_pedals_device), instance_id);
+  return Classify(instance_id).kind == wheel::DeviceKind::kPedals;
 }
 
 bool SdlWheel::IsShifter(SDL_JoystickID instance_id) {
   return Names(REXCVAR_GET(wheel_shifter_device), instance_id);
 }
 
-std::shared_ptr<SdlWheel> SdlWheel::Open(SDL_JoystickID instance_id, DeviceId id) {
+std::shared_ptr<SdlWheel> SdlWheel::Open(SDL_JoystickID instance_id, DeviceId id,
+                                         bool require_force_feedback, const char* reason) {
   SDL_Joystick* joystick = SDL_OpenJoystick(instance_id);
   if (!joystick) {
     REXLOG_WARN("Wheel: could not open joystick {}: {}", instance_id, SDL_GetError());
@@ -290,7 +356,7 @@ std::shared_ptr<SdlWheel> SdlWheel::Open(SDL_JoystickID instance_id, DeviceId id
   wheel->backend_ = BackendOf(guid);
   wheel->vendor_ = SDL_GetJoystickVendor(joystick);
   wheel->product_ = SDL_GetJoystickProduct(joystick);
-  wheel->layout_ = wheel::FindLayout(wheel->vendor_, wheel->product_, wheel->backend_ == "HIDAPI");
+  wheel->layout_ = wheel::FindLayout(wheel->vendor_, wheel->product_, RouteOf(wheel->backend_));
 
   SDL_Haptic* haptic = SDL_OpenHapticFromJoystick(joystick);
   std::string haptic_note;
@@ -314,11 +380,23 @@ std::shared_ptr<SdlWheel> SdlWheel::Open(SDL_JoystickID instance_id, DeviceId id
   } else {
     haptic_note = std::string(" (") + SDL_GetError() + ")";
   }
+  const int axis_count = SDL_GetNumJoystickAxes(joystick);
+  if (require_force_feedback && (!wheel->haptic_ || axis_count < 1)) {
+    REXLOG_INFO("Wheel: \"{}\" ({:04x}:{:04x}, {}) looked at as a wheel ({}): {}, so not one.",
+                wheel->name_, wheel->vendor_, wheel->product_, wheel->backend_, reason,
+                axis_count < 1 ? std::string("no axes") : "no force feedback" + haptic_note);
+    wheel->Close();
+    return nullptr;
+  }
   REXLOG_INFO(
-      "Wheel: \"{}\" ({:04x}:{:04x}, {}), {} axes, {} buttons, {} hats, force feedback: {}{}",
-      wheel->name_, wheel->vendor_, wheel->product_, wheel->backend_, SDL_GetNumJoystickAxes(joystick),
+      "Wheel: \"{}\" ({:04x}:{:04x}, {}), {} axes, {} buttons, {} hats, force feedback: {}{}; "
+      "opened as a wheel: {}.",
+      wheel->name_, wheel->vendor_, wheel->product_, wheel->backend_, axis_count,
       SDL_GetNumJoystickButtons(joystick), SDL_GetNumJoystickHats(joystick),
-      wheel->haptic_ ? "yes" : "no", haptic_note);
+      wheel->haptic_ ? "yes" : "no", haptic_note, reason);
+  std::string note;
+  wheel->usages_ = DescribedAxes(joystick, &note);
+  LogDescribedAxes("wheel", wheel->usages_, note);
   wheel->ResolveLayout();
   return wheel;
 }
@@ -328,6 +406,12 @@ SdlWheel::~SdlWheel() = default;
 void SdlWheel::ResolveLayout() {
   settings_generation_ = rex::cvar::ValueGeneration();
   const wheel::Layout& layout = layout_ ? *layout_ : wheel::GenericLayout();
+  // The steering from the wheel; the pedals from a separate pedal set when one is joined.
+  const wheel::AxisPick wheel_axes = wheel::PickAxes(layout, usages_);
+  const wheel::Layout& pedal_layout =
+      pedals_ ? (pedals_layout_ ? *pedals_layout_ : wheel::GenericPedalsLayout()) : layout;
+  const wheel::AxisPick pedal_axes =
+      pedals_ ? wheel::PickAxes(pedal_layout, pedals_usages_) : wheel_axes;
   std::string overridden;
   const auto pick = [&](std::string_view setting, int value, int from_layout) {
     if (!UserSet(setting)) {
@@ -337,12 +421,13 @@ void SdlWheel::ResolveLayout() {
     overridden += setting;
     return value;
   };
-  steering_axis_ = pick("wheel_steering_axis", REXCVAR_GET(wheel_steering_axis), layout.steering);
+  steering_axis_ =
+      pick("wheel_steering_axis", REXCVAR_GET(wheel_steering_axis), wheel_axes.steering);
   const int axes[4] = {
-      pick("wheel_throttle_axis", REXCVAR_GET(wheel_throttle_axis), layout.throttle),
-      pick("wheel_brake_axis", REXCVAR_GET(wheel_brake_axis), layout.brake),
-      pick("wheel_clutch_axis", REXCVAR_GET(wheel_clutch_axis), layout.clutch),
-      pick("wheel_handbrake_axis", REXCVAR_GET(wheel_handbrake_axis), layout.handbrake),
+      pick("wheel_throttle_axis", REXCVAR_GET(wheel_throttle_axis), pedal_axes.throttle),
+      pick("wheel_brake_axis", REXCVAR_GET(wheel_brake_axis), pedal_axes.brake),
+      pick("wheel_clutch_axis", REXCVAR_GET(wheel_clutch_axis), pedal_axes.clutch),
+      pick("wheel_handbrake_axis", REXCVAR_GET(wheel_handbrake_axis), pedal_axes.handbrake),
   };
   const std::string buttons = UserSet("wheel_buttons") ? REXCVAR_GET(wheel_buttons) : layout.buttons;
   if (UserSet("wheel_buttons")) {
@@ -366,7 +451,7 @@ void SdlWheel::ResolveLayout() {
   for (size_t i = 0; i < pedal_axes_.size(); i++) {
     PedalAxis& pedal = pedal_axes_[i];
     pedal.axis = axes[i];
-    pedal.reader.Configure(setting, layout.pedals);
+    pedal.reader.Configure(setting, pedal_layout.pedals);
     pedal.waiting_logged = false;
   }
 
@@ -381,18 +466,38 @@ void SdlWheel::ResolveLayout() {
       has_gears_ = true;
     }
   });
+  std::string pedals_note;
+  if (pedals_) {
+    pedals_note = "; pedals from \"" + pedals_name_ + "\" (" + pedal_layout.name + ", " +
+                  (pedal_axes.by_usage ? "by what its axes are" : "by axis number") + ")";
+  }
   REXLOG_INFO(
-      "Wheel: layout \"{}\"{}: steering axis {}, gas {}, brake {}, clutch {}, handbrake {}; "
+      "Wheel: layout \"{}\"{}: steering axis {}, gas {}, brake {}, clutch {}, handbrake {} ({}){}; "
       "buttons {}{}{}",
       layout.name, layout_ ? "" : " (not a known wheel)", steering_axis_, axes[0], axes[1], axes[2],
-      axes[3], buttons, overridden.empty() ? "" : "; set by the user: ", overridden);
-  if (layout_) {
-    REXLOG_INFO("Wheel: the \"{}\" layout's source: {}.", layout.name, layout.source);
-  }
+      axes[3], wheel_axes.by_usage ? "by what its axes are" : "by axis number", pedals_note,
+      buttons, overridden.empty() ? "" : "; set by the user: ", overridden);
+  REXLOG_INFO("Wheel: the \"{}\" layout's source: {}.", layout.name, layout.source);
 }
 
 void SdlWheel::SetPedals(SDL_Joystick* joystick) {
+  if (pedals_ == joystick) {
+    return;  // already joined: the pedals keep their direction
+  }
   pedals_ = joystick;
+  pedals_layout_ = nullptr;
+  pedals_usages_.clear();
+  pedals_name_.clear();
+  if (joystick) {
+    const char* name = SDL_GetJoystickName(joystick);
+    pedals_name_ = name ? name : "";
+    const std::string backend = BackendOf(SDL_GetJoystickGUID(joystick));
+    pedals_layout_ = wheel::FindLayout(SDL_GetJoystickVendor(joystick),
+                                       SDL_GetJoystickProduct(joystick), RouteOf(backend));
+    std::string note;
+    pedals_usages_ = DescribedAxes(joystick, &note);
+    LogDescribedAxes("pedal set", pedals_usages_, note);
+  }
   settings_generation_ = ~0ull;  // the pedals decide their direction again
   resolved_key_.clear();
 }
@@ -403,9 +508,7 @@ void SdlWheel::SetShifter(SDL_Joystick* joystick) {
 
 void SdlWheel::ForgetDevice(SDL_Joystick* joystick) {
   if (pedals_ == joystick) {
-    pedals_ = nullptr;
-    settings_generation_ = ~0ull;
-    resolved_key_.clear();
+    SetPedals(nullptr);
   }
   if (shifter_ == joystick) {
     shifter_ = nullptr;

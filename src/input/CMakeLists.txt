@@ -32,9 +32,14 @@ target_include_directories(rexinput PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 if(WIN32)
-    target_sources(rexinput PRIVATE sdl/sdl_input_driver.cpp sdl/sdl_wheel.cpp xinput/xinput_input_driver.cpp)
+    target_sources(rexinput PRIVATE sdl/sdl_input_driver.cpp sdl/sdl_wheel.cpp sdl/wheel_axes_probe.cpp
+                   xinput/xinput_input_driver.cpp)
 else()
-    target_sources(rexinput PRIVATE sdl/sdl_input_driver.cpp sdl/sdl_wheel.cpp)
+    target_sources(rexinput PRIVATE sdl/sdl_input_driver.cpp sdl/sdl_wheel.cpp sdl/wheel_axes_probe.cpp)
 endif()
 
 target_link_libraries(rexinput PUBLIC rexcore rexui SDL3::SDL3)
+if(WIN32)
+    # wheel_axes_probe.cpp: DirectInput's GUIDs (dinput8.dll itself is loaded at run time).
+    target_link_libraries(rexinput PUBLIC dxguid)
+endif()

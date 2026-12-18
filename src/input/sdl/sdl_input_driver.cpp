@@ -25,6 +25,9 @@
 
 REXCVAR_DEFINE_STRING(hid_mappings_file, "gamecontrollerdb.txt", "Input",
                       "Path to SDL gamecontroller mappings file");
+REXCVAR_DEFINE_BOOL(input_developer_log, false, "Input",
+                    "Developer detail in the log for devices that are neither pads nor wheels "
+                    "(their GUID, how to add a gamepad layout); off, the player's line only");
 
 namespace rex::input::sdl {
 
@@ -972,24 +975,34 @@ void SDLInputDriver::OnJoystickDeviceAddedLocked(const SDL_Event& event) {
       "HasGamepadMapping({})",
       name ? name : "?", SDL_GetJoystickVendorForID(id), SDL_GetJoystickProductForID(id), guid_text,
       is_gamepad);
-  if (SdlWheel::IsWheel(id)) {
-    if (auto wheel = SdlWheel::Open(id, AllocateDeviceId())) {
-      AttachWheelExtrasLocked(*wheel);
-      WheelEntry entry;
-      entry.wheel = std::move(wheel);
-      wheels_.push_back(std::move(entry));
-    }
-    return;
-  }
+  const uint16_t vendor = SDL_GetJoystickVendorForID(id);
+  const uint16_t product = SDL_GetJoystickProductForID(id);
   if (SdlWheel::IsXboxModeWheel(id)) {
     // A Logitech G920 / G923 for Xbox comes up like this until Logitech G HUB switches it to its
     // PC mode (a new product id, opened as a force-feedback wheel).
     REXLOG_INFO(
         "Wheel: \"{}\" ({:04x}:{:04x}) is in its Xbox mode: it reads as a pad, without force "
         "feedback.",
-        name ? name : "?", SDL_GetJoystickVendorForID(id), SDL_GetJoystickProductForID(id));
+        name ? name : "?", vendor, product);
   }
-  if (SdlWheel::IsPedals(id) || SdlWheel::IsShifter(id)) {
+  const bool shifter = SdlWheel::IsShifter(id);
+  const wheel::DeviceClass decision =
+      shifter ? wheel::DeviceClass{wheel::DeviceKind::kOther, "named by wheel_shifter_device"}
+              : SdlWheel::Classify(id);
+  if (decision.kind == wheel::DeviceKind::kWheel ||
+      decision.kind == wheel::DeviceKind::kWheelIfForceFeedback) {
+    const bool look = decision.kind == wheel::DeviceKind::kWheelIfForceFeedback;
+    if (auto wheel = SdlWheel::Open(id, AllocateDeviceId(), look, decision.reason)) {
+      AttachWheelExtrasLocked(*wheel);
+      WheelEntry entry;
+      entry.wheel = std::move(wheel);
+      wheels_.push_back(std::move(entry));
+      return;
+    }
+    if (!look) {
+      return;  // could not be opened: logged
+    }
+  } else if (shifter || decision.kind == wheel::DeviceKind::kPedals) {
     SDL_Joystick* joystick = SDL_OpenJoystick(id);
     if (!joystick) {
       REXLOG_WARN("Wheel: could not open \"{}\": {}", name ? name : "?", SDL_GetError());
@@ -998,20 +1011,28 @@ void SDLInputDriver::OnJoystickDeviceAddedLocked(const SDL_Event& event) {
     WheelExtra extra;
     extra.joystick = joystick;
     extra.instance_id = id;
-    extra.pedals = SdlWheel::IsPedals(id);
+    extra.pedals = !shifter;
     wheel_extras_.push_back(extra);
-    REXLOG_INFO("Wheel: \"{}\" read as the wheel's {}.", name ? name : "?",
-                extra.pedals ? "pedals" : "shifter");
+    REXLOG_INFO("Wheel: \"{}\" ({:04x}:{:04x}) read as the wheel's {}: {}.", name ? name : "?",
+                vendor, product, extra.pedals ? "pedals" : "shifter", decision.reason);
     for (auto& entry : wheels_) {
       AttachWheelExtrasLocked(*entry.wheel);
     }
     return;
+  } else if (!is_gamepad) {
+    REXLOG_INFO("Wheel: \"{}\" ({:04x}:{:04x}) is not a wheel: {}.", name ? name : "?", vendor,
+                product, decision.reason);
   }
   if (!is_gamepad) {
-    REXLOG_WARN(
-        "SDL JoystickAdded: \"{}\" has no gamepad mapping, so it will not be usable. Add one to "
-        "the file named by --hid_mappings_file.",
-        name ? name : "?");
+    // Neither a pad nor a wheel. The player's words first; how to add a gamepad layout is for
+    // developers (hid_mappings_file is not a player's setting).
+    REXLOG_WARN("{}", wheel::NotRecognizedMessage(name ? name : ""));
+    if (REXCVAR_GET(input_developer_log)) {
+      REXLOG_INFO(
+          "SDL JoystickAdded: \"{}\" has no gamepad mapping (GUID {}); a line for it in the file "
+          "named by hid_mappings_file would make it a pad.",
+          name ? name : "?", guid_text);
+    }
   }
 }
 
@@ -1043,6 +1064,16 @@ void SDLInputDriver::OnJoystickDeviceRemovedLocked(const SDL_Event& event) {
 void SDLInputDriver::OnControllerDeviceAddedLocked(const SDL_Event& event) {
   // Opened as a joystick when it was added (OnJoystickDeviceAddedLocked), also if SDL or the
   // mappings file has a gamepad layout for it.
+  for (const auto& entry : wheels_) {
+    if (entry.wheel->instance_id() == event.gdevice.which) {
+      return;
+    }
+  }
+  for (const auto& extra : wheel_extras_) {
+    if (extra.instance_id == event.gdevice.which) {
+      return;
+    }
+  }
   if (SdlWheel::IsWheel(event.gdevice.which) || SdlWheel::IsPedals(event.gdevice.which) ||
       SdlWheel::IsShifter(event.gdevice.which)) {
     return;

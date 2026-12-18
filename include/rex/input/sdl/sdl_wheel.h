@@ -23,28 +23,41 @@
 
 namespace rex::input::sdl {
 
+/// What a joystick's axes are, from the device's own description, in SDL's axis order
+/// (wheel_axes_probe.cpp): DirectInput's axis objects on Windows, evdev's ABS codes on Linux.
+/// Empty when they can't be read; *note says how it went, for the log.
+std::vector<wheel::AxisUsage> ReadAxisUsages(const char* path, uint16_t vendor, uint16_t product,
+                                             std::string* note);
+
 class SdlWheel {
  public:
-  /// A device to open as a wheel: one SDL knows as a wheel on a route that has no gamepad layout of
-  /// its own, or the device named by wheel_device.
+  /// What to do with a joystick that was added: the wheel_device / wheel_pedals_device settings
+  /// first, then wheel::ClassifyDevice on what SDL tells of it.
+  static wheel::DeviceClass Classify(SDL_JoystickID instance_id);
+  /// A device to open as a wheel whatever its force feedback (Classify's kWheel).
   static bool IsWheel(SDL_JoystickID instance_id);
   /// A device SDL knows as a wheel that is in its Xbox mode (an XInput-class route): it stays a
   /// pad, without force feedback.
   static bool IsXboxModeWheel(SDL_JoystickID instance_id);
-  /// A separate pedal set or shifter named by wheel_pedals_device / wheel_shifter_device.
+  /// A separate pedal set (wheel_pedals_device, or one Classify takes for pedals) or shifter
+  /// (wheel_shifter_device).
   static bool IsPedals(SDL_JoystickID instance_id);
   static bool IsShifter(SDL_JoystickID instance_id);
 
-  /// Null when SDL cannot open it. A wheel SDL has no haptics for still steers; it reports no
-  /// force feedback.
-  static std::shared_ptr<SdlWheel> Open(SDL_JoystickID instance_id, DeviceId id);
+  /// Null when SDL cannot open it, or when `require_force_feedback` and it has no constant force
+  /// or no axis (it is closed again). A wheel SDL has no haptics for still steers; it reports no
+  /// force feedback. `reason`: why it is taken for a wheel, for the log.
+  static std::shared_ptr<SdlWheel> Open(SDL_JoystickID instance_id, DeviceId id,
+                                        bool require_force_feedback, const char* reason);
   ~SdlWheel();
 
   DeviceId id() const { return id_; }
   SDL_JoystickID instance_id() const { return instance_id_; }
   bool force_feedback() const { return haptic_ != nullptr; }
 
-  /// Separate devices this wheel reads its pedals / gears from. Null: the wheel itself.
+  /// Separate devices this wheel reads its pedals / gears from. Null: the wheel itself. A pedal
+  /// set's axes are read from it (ReadAxisUsages) and laid out as its known layout or the generic
+  /// pedals'.
   void SetPedals(SDL_Joystick* joystick);
   void SetShifter(SDL_Joystick* joystick);
   void ForgetDevice(SDL_Joystick* joystick);
@@ -110,7 +123,12 @@ class SdlWheel {
   std::string backend_;
   uint16_t vendor_ = 0;
   uint16_t product_ = 0;
-  const wheel::Layout* layout_ = nullptr;  // the known wheel's, else the generic one
+  const wheel::Layout* layout_ = nullptr;  // the known wheel's; null: the generic one
+  std::vector<wheel::AxisUsage> usages_;   // the wheel's axes as it describes them; empty: unknown
+  // A separate pedal set's layout and axes (with pedals_).
+  const wheel::Layout* pedals_layout_ = nullptr;
+  std::vector<wheel::AxisUsage> pedals_usages_;
+  std::string pedals_name_;
   uint64_t opened_ms_ = 0;                 // SDL_GetTicks when opened
   uint64_t settings_generation_ = ~0ull;   // rex::cvar::ValueGeneration at the last ResolveLayout
   std::string resolved_key_;               // what ResolveLayout last set up
