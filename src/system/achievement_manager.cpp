@@ -148,7 +148,9 @@ AchievementUnlockResult AchievementManager::UnlockAchievement(
   }
 
   REXSYS_INFO("Achievement unlocked: {:08X}", id);
-  SaveUnlockState();
+  // Off the calling thread: a title unlocks from its game thread, and a file write, delete and
+  // rename (an antivirus scan on close, a hard disk) can hold it up for a frame or more.
+  QueueSave();
   DispatchCallbacks(unlock_callbacks_, event);
   if (notification == AchievementNotification::kShow) {
     DispatchCallbacks(notification_callbacks_, event);
@@ -210,7 +212,61 @@ void AchievementManager::UnregisterCallback(AchievementListenerHandle handle) {
   notification_callbacks_.erase(handle);
 }
 
+AchievementManager::~AchievementManager() {
+  {
+    std::lock_guard lock(save_queue_mutex_);
+    save_stop_ = true;
+  }
+  save_queue_cv_.notify_all();
+  if (save_thread_.joinable()) {
+    save_thread_.join();  // after a save still queued
+  }
+}
+
+void AchievementManager::QueueSave() {
+  {
+    std::lock_guard lock(save_queue_mutex_);
+    save_pending_ = true;
+    if (!save_thread_.joinable() && !save_stop_) {
+      save_thread_ = std::thread([this] { SaveWriterMain(); });
+    }
+  }
+  save_queue_cv_.notify_all();
+}
+
+void AchievementManager::SaveWriterMain() {
+  std::unique_lock lock(save_queue_mutex_);
+  for (;;) {
+    save_queue_cv_.wait(lock, [this] { return save_pending_ || save_stop_; });
+    if (!save_pending_) {
+      return;
+    }
+    // Unlocks queued while this one is written are in the next.
+    save_pending_ = false;
+    save_running_ = true;
+    lock.unlock();
+    SaveUnlockState();
+    lock.lock();
+    save_running_ = false;
+    save_queue_cv_.notify_all();
+  }
+}
+
+void AchievementManager::FlushUnlockState() {
+  std::unique_lock lock(save_queue_mutex_);
+  if (!save_thread_.joinable()) {
+    if (save_pending_) {
+      save_pending_ = false;  // the writer never started (stopped): written here
+      lock.unlock();
+      SaveUnlockState();
+    }
+    return;
+  }
+  save_queue_cv_.wait(lock, [this] { return !save_pending_ && !save_running_; });
+}
+
 void AchievementManager::SetUnlockSavePath(std::filesystem::path path) {
+  FlushUnlockState();  // a queued save belongs to the old path
   std::lock_guard lock(mutex_);
   unlock_save_path_ = std::move(path);
   unlocked_achievements_.clear();

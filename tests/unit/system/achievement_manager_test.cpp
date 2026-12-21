@@ -147,6 +147,7 @@ TEST_CASE("achievement unlock state persists across manager instances", "[achiev
   first.RegisterAchievement(MakeAchievement(1, "One"));
   first.SetUnlockSavePath(save_path);
   REQUIRE(first.UnlockAchievement(1) == rex::system::AchievementUnlockResult::kUnlocked);
+  first.FlushUnlockState();  // saved by the writer thread
   REQUIRE(std::filesystem::exists(save_path));
   auto unlock_time = first.GetUnlockTime(1);
   REQUIRE(unlock_time != 0);
@@ -157,6 +158,26 @@ TEST_CASE("achievement unlock state persists across manager instances", "[achiev
   second.LoadUnlockState();
   CHECK(second.IsUnlocked(1));
   CHECK(second.GetUnlockTime(1) == unlock_time);
+}
+
+TEST_CASE("a queued unlock save is written before the manager goes", "[achievements]") {
+  TempDirectory temp("rex_achievement_queued_save");
+  auto save_path = temp.path() / "saves" / "12345678.toml";
+  {
+    rex::system::AchievementManager first;
+    first.RegisterAchievement(MakeAchievement(1, "One"));
+    first.RegisterAchievement(MakeAchievement(2, "Two"));
+    first.SetUnlockSavePath(save_path);
+    REQUIRE(first.UnlockAchievement(1) == rex::system::AchievementUnlockResult::kUnlocked);
+    REQUIRE(first.UnlockAchievement(2) == rex::system::AchievementUnlockResult::kUnlocked);
+  }
+  rex::system::AchievementManager second;
+  second.RegisterAchievement(MakeAchievement(1, "One"));
+  second.RegisterAchievement(MakeAchievement(2, "Two"));
+  second.SetUnlockSavePath(save_path);
+  second.LoadUnlockState();
+  CHECK(second.IsUnlocked(1));
+  CHECK(second.IsUnlocked(2));
 }
 
 TEST_CASE("achievement unlock saves serialize concurrent writers", "[achievements]") {
@@ -176,6 +197,7 @@ TEST_CASE("achievement unlock saves serialize concurrent writers", "[achievement
   for (auto& thread : threads) {
     thread.join();
   }
+  manager.FlushUnlockState();
 
   rex::system::AchievementManager reloaded;
   reloaded.SetUnlockSavePath(save_path);

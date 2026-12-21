@@ -10,12 +10,14 @@
  */
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <mutex>
 #include <optional>
 #include <span>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -44,6 +46,12 @@ using AchievementCallback = std::function<void(const AchievementEvent&)>;
 
 class AchievementManager {
  public:
+  AchievementManager() = default;
+  // Writes an unlock state still queued for saving.
+  ~AchievementManager();
+  AchievementManager(const AchievementManager&) = delete;
+  AchievementManager& operator=(const AchievementManager&) = delete;
+
   // Adds a new achievement or overrides an existing achievement with the same
   // ID. Intended for startup hooks so recomp-specific metadata can layer over
   // extracted title metadata.
@@ -59,7 +67,10 @@ class AchievementManager {
 
   // Unlock persistence and presentation are separate by default. Pass kShow
   // for a convenience notification, or call ShowAchievementNotification()
-  // explicitly when title-specific timing is required.
+  // explicitly when title-specific timing is required. The unlock state is
+  // saved by a writer thread of its own: the calling thread (a title's, in
+  // XGIUserWriteAchievements) never waits on the disk. FlushUnlockState()
+  // waits for it.
   AchievementUnlockResult UnlockAchievement(
       uint32_t id, AchievementNotification notification = AchievementNotification::kSuppress);
   bool ShowAchievementNotification(uint32_t id);
@@ -70,12 +81,18 @@ class AchievementManager {
   AchievementListenerHandle RegisterNotificationCallback(AchievementCallback callback);
   void UnregisterCallback(AchievementListenerHandle handle);
 
+  // Writes any queued save to the old path first.
   void SetUnlockSavePath(std::filesystem::path path);
   void LoadUnlockState();
   void SaveUnlockState() const;
+  // Blocks until every unlock so far is on disk (or its save has failed).
+  void FlushUnlockState();
 
  private:
   static uint64_t CurrentFileTime();
+  // The unlock state saved by the writer thread (started on first use).
+  void QueueSave();
+  void SaveWriterMain();
 
   void DispatchCallbacks(
       const std::unordered_map<AchievementListenerHandle, AchievementCallback>& callbacks,
@@ -89,6 +106,14 @@ class AchievementManager {
   std::unordered_map<AchievementListenerHandle, AchievementCallback> unlock_callbacks_;
   std::unordered_map<AchievementListenerHandle, AchievementCallback> notification_callbacks_;
   AchievementListenerHandle next_listener_handle_ = 1;
+
+  // The writer thread's queue: a save asked for, one being written, the writer to end.
+  std::mutex save_queue_mutex_;
+  std::condition_variable save_queue_cv_;
+  bool save_pending_ = false;
+  bool save_running_ = false;
+  bool save_stop_ = false;
+  std::thread save_thread_;
 };
 
 }  // namespace rex::system
