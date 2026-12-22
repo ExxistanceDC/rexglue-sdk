@@ -276,6 +276,13 @@ class KernelState {
   // Terminates a title: Unloads all modules, and kills all guest threads.
   // This DOES NOT RETURN if called from a guest thread!
   void TerminateTitle();
+  // Called when the title ends by itself (TerminateTitle on a guest thread: XamLoaderLaunchTitle,
+  // XamLoaderTerminateTitle, HalReturnToFirmware), on that thread, right before it exits. The main
+  // guest thread may still run then, so waiting for it alone can miss the end. Set before the title
+  // starts.
+  void SetTitleEndCallback(std::function<void()> callback) {
+    title_end_callback_ = std::move(callback);
+  }
   bool is_terminating_title() const { return terminating_title_.load(std::memory_order_acquire); }
 
   void RegisterThread(XThread* thread);
@@ -392,6 +399,7 @@ class KernelState {
 
   std::atomic<bool> dispatch_thread_running_;
   std::atomic<bool> terminating_title_{false};
+  std::function<void()> title_end_callback_;
   object_ref<XHostThread> dispatch_thread_;
   // Must be guarded by the global critical region.
   util::NativeList dpc_list_;

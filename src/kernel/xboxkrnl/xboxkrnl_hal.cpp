@@ -28,10 +28,10 @@ void HalReturnToFirmware_entry(u32 routine) {
   // Routine must be 1 'HalRebootRoutine'
   assert_true(routine == 1);
 
-  // TODO(benvank): diediedie much more gracefully
-  // Not sure how to blast back up the stack in LLVM without exceptions, though.
+  // Not exit(): its static destructors would run under the host's and the guest's live threads.
   REXKRNL_ERROR("Game requested shutdown via HalReturnToFirmware");
-  exit(0);
+  // This function does not return.
+  REX_KERNEL_STATE()->TerminateTitle();
 }
 
 }  // namespace rex::kernel::xboxkrnl

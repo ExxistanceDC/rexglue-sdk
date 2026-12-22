@@ -1136,6 +1136,9 @@ void KernelState::TerminateTitle() {
       auto global_lock = global_critical_region_.Acquire();
       threads_by_id_.erase(XThread::GetCurrentThread()->thread_id());
     }
+    if (title_end_callback_) {
+      title_end_callback_();
+    }
     XThread::GetCurrentThread()->Terminate(0);
   }
 }

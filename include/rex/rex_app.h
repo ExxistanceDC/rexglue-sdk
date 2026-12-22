@@ -278,6 +278,11 @@ class ReXApp : public ui::WindowedApp, public ui::WindowListener, public ui::Win
  private:
   std::function<void(PathConfig)> MakeResumeCallback();
 
+  // The title ended by itself (its main thread returned, or it asked for a restart, another title
+  // or the dashboard): the app closes as when its window is closed. Any thread; the first call
+  // counts.
+  void OnTitleEnded();
+
   // Stand up the ImGui overlay stack (drawer, F3/Backtick/F4 binds, dialogs)
   // independently of how the presenter/drawer were obtained. `presenter` may be
   // null (detached mode).
@@ -313,6 +318,7 @@ class ReXApp : public ui::WindowedApp, public ui::WindowListener, public ui::Win
   std::unique_ptr<ui::Window> window_;
   std::thread module_thread_;
   std::atomic<bool> shutting_down_{false};
+  std::atomic<bool> title_ended_{false};
   // While OnPlacementChanged copies the window's place into its cvars: their change callbacks
   // must not apply it back (window_width alone would resize the window to the old height).
   bool mirroring_window_cvars_ = false;

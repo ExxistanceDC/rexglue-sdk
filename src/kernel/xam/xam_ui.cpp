@@ -618,9 +618,9 @@ void XamShowDirtyDiscErrorUI_entry(u32 user_index) {
     REXKRNL_ERROR("Missing files or bad mounts cause this error");
     REXKRNL_ERROR("===========================================");
   }
-  // This is death, and should never return.
-  // TODO(benvanik): cleaner exit.
-  exit(1);
+  // This is death, and does not return: the title ends and the app closes as after its own exit
+  // (not exit(), whose static destructors would run under the host's and the guest's live threads).
+  REX_KERNEL_STATE()->TerminateTitle();
 }
 
 u32 XamShowPartyUI_entry(u32 r3, u32 r4) {

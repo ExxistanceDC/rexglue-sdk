@@ -537,16 +537,33 @@ void ReXApp::LaunchModule() {
     }
 
     OnPostLaunchModule(main_thread.get());
+    runtime_->kernel_state()->SetTitleEndCallback([this]() { OnTitleEnded(); });
     main_thread->Resume();
 
     module_thread_ = std::thread([this, main_thread = std::move(main_thread)]() mutable {
       main_thread->Wait(0, 0, 0, nullptr);
       OnGuestThreadExit(main_thread.get());
       REXLOG_INFO("Execution complete");
-      if (!shutting_down_.load(std::memory_order_acquire)) {
-        app_context().CallInUIThread([this]() { app_context().QuitFromUIThread(); });
-      }
+      OnTitleEnded();
     });
+  });
+}
+
+void ReXApp::OnTitleEnded() {
+  if (shutting_down_.load(std::memory_order_acquire) ||
+      title_ended_.exchange(true, std::memory_order_acq_rel)) {
+    return;
+  }
+  REXLOG_INFO("The title ended by itself, closing the window");
+  // Through the window's close, which hard-exits (OnClosing), never through OnDestroy's teardown:
+  // threads of the app and guest threads that did not stop still use the runtime and its input
+  // drivers.
+  app_context().CallInUIThreadDeferred([this]() {
+    if (window_ && window_->phase() == ui::Window::Phase::kOpen) {
+      OnWindowCloseRequested();  // what the app saves at a close; nothing is left to veto it for
+      window_->RequestClose();
+    }
+    app_context().QuitFromUIThread();
   });
 }
 
@@ -696,6 +713,10 @@ void ReXApp::OnDestroy() {
   if (window_) {
     window_->RemoveInputListener(this);
     window_->RemoveListener(this);
+    // A window still open here (the module failed to launch) closes first: the runtime's input
+    // drivers let go of the window in their OnClosing, and would use it after it is gone when the
+    // runtime destroys them below.
+    window_->RequestClose();
   }
   window_.reset();
   runtime_.reset();

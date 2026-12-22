@@ -22,6 +22,7 @@ add_executable(unit_tests
     core/test_switches_test.cpp
     ui/vulkan_present_mode_test.cpp
     ui/sdl_quit_watch_test.cpp
+    ui/window_close_after_quit_test.cpp
     ppc/import_function_test.cpp
     ppc/stack_test.cpp
     ppc/vector_tables_test.cpp
